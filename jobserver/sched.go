@@ -110,6 +110,8 @@ type Scheduler struct {
 	now           func() time.Time
 	// host is the host's load over the last samples.
 	host hostLoad
+	// occupancy is the history of how full the host and the scheduler were.
+	occupancy occupancyBook
 
 	classes  *classBook
 	gov      *governor
