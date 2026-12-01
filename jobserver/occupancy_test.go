@@ -73,12 +73,12 @@ func TestTheGovernorTickRecordsOccupancy(t *testing.T) {
 
 	// The first read gives the counters a base. A busy share needs reads.
 	s.gov.tick()
-	holder, err := s.Acquire(context.Background(), LeaseRequest{ID: "a", CPUs: 5}, nil)
+	holder, err := s.Acquire(context.Background(), LeaseRequest{ID: "a", Policy: JobPolicy{Cost: 5}}, nil)
 	require.NoError(t, err)
 	defer holder.Release()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	queued := acquireAsync(s, ctx, LeaseRequest{ID: "b", CPUs: 5}, nil)
+	queued := acquireAsync(s, ctx, LeaseRequest{ID: "b", Policy: JobPolicy{Cost: 5}}, nil)
 	waitQueued(t, s, 1)
 	host.setRunning(9)
 	s.gov.tick()
