@@ -244,6 +244,52 @@ func TestDefaultCostOverrideRefusesInvalidValues(t *testing.T) {
 	assert.InDelta(t, 1, s.DefaultCost(), 1e-9)
 }
 
+func TestANewDefaultCostPricesQueuedLeasesAgain(t *testing.T) {
+	changes := map[string]func(*Scheduler) error{
+		"override": func(s *Scheduler) error { return s.OverrideDefaultCost(1) },
+		"declared": func(s *Scheduler) error { s.SetDefaultCost(1); return nil },
+		"apply":    func(s *Scheduler) error { return s.ApplyOverrides(SchedulerOverrides{DefaultCost: new(1.0)}) },
+		"limits": func(s *Scheduler) error {
+			_, err := s.applyLimits(LimitsUpdate{DefaultCost: new(1.0)})
+			return err
+		},
+	}
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			s := newTestScheduler(t, SchedulerConfig{CPUBudget: 4, DefaultCost: 4})
+			_, err := s.Acquire(context.Background(), LeaseRequest{ID: "holder"}, nil)
+			require.NoError(t, err)
+			acquireAsync(s, context.Background(), LeaseRequest{ID: "declared", Policy: JobPolicy{Cost: 4}}, nil)
+			defaulted := acquireAsync(s, context.Background(), LeaseRequest{ID: "defaulted"}, nil)
+			waitQueued(t, s, 2)
+
+			require.NoError(t, change(s))
+			l := <-defaulted
+			require.NotNil(t, l, "a lower default cost admits the queued lease that the default priced")
+			assert.InDelta(t, 1, l.Cost(), 1e-9)
+			st := s.Status()
+			require.Len(t, st.Waiting, 1)
+			assert.Equal(t, "declared", st.Waiting[0].ID)
+			assert.InDelta(t, 4, st.Waiting[0].Cost, 1e-9, "a declared cost stays")
+			assert.InDelta(t, 5, st.Reserved, 1e-9, "a holder keeps the cost it started at")
+		})
+	}
+}
+
+func TestClearingTheDefaultCostOverridePricesQueuedLeasesAgain(t *testing.T) {
+	s := newTestScheduler(t, SchedulerConfig{CPUBudget: 4, DefaultCost: 1})
+	require.NoError(t, s.OverrideDefaultCost(4))
+	_, err := s.Acquire(context.Background(), LeaseRequest{ID: "holder"}, nil)
+	require.NoError(t, err)
+	queued := acquireAsync(s, context.Background(), LeaseRequest{ID: "queued"}, nil)
+	waitQueued(t, s, 1)
+
+	s.ClearDefaultCostOverride()
+	l := <-queued
+	require.NotNil(t, l, "the declared default cost admits the queued lease")
+	assert.InDelta(t, 1, l.Cost(), 1e-9)
+}
+
 func TestDefaultCostOverrideConcurrentAccess(t *testing.T) {
 	s := newTestScheduler(t, SchedulerConfig{CPUBudget: 16, DefaultCost: 1})
 	var wg sync.WaitGroup

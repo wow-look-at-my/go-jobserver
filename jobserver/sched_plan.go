@@ -211,7 +211,8 @@ func (s *Scheduler) Admits(req LeaseRequest) (Admission, error) {
 			return Admission{}, fmt.Errorf("%w: %q", ErrUnknownGroup, req.Group)
 		}
 	}
-	a := Admission{Cost: s.costOfLocked(req)}
+	cost, _ := s.priceLocked(req)
+	a := Admission{Cost: cost}
 	st, ok := s.fitLocked(s.planStateLocked(), req, a.Cost)
 	a.Starts = ok
 	if !ok {

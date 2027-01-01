@@ -385,6 +385,8 @@ func TestDashboardRendersRuntimeLimitsControlAndFocusSafeRefresh(t *testing.T) {
 	assert.Contains(t, page, "Reset")
 	assert.Contains(t, page, "setInterval")
 	assert.Contains(t, page, "document.activeElement")
+	assert.Contains(t, page, `autocomplete="off"`, "a restored field value would read as an edit")
+	assert.Contains(t, page, "defaultValue", "only an edited field becomes an override")
 
 	_, err := srv.UpdateLimits(LimitsUpdate{MaxConcurrent: new(0), Budget: new(12.0)})
 	require.NoError(t, err)

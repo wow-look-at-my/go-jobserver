@@ -86,6 +86,14 @@ func TestCLILimitsReadSetClearResetAndJSON(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, out, "override")
 
+	// An override for a group that is not declared is kept, and the command says so.
+	_, errOut, err := captureBoth(t, func() error { return run([]string{"--dir", dir, "limits", "--group", "typo=2"}) })
+	require.NoError(t, err)
+	assert.Contains(t, errOut, "group typo is not declared")
+	_, errOut, err = captureBoth(t, func() error { return run([]string{"--dir", dir, "limits", "--group", "deploy=2"}) })
+	require.NoError(t, err)
+	assert.Empty(t, errOut)
+
 	// Set and reset all overrides at once.
 	_, err = capture(t, func() error {
 		return run([]string{"--dir", dir, "limits", "-j", "9", "--budget", "24", "--group", "deploy=4"})

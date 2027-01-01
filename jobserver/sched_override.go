@@ -152,6 +152,7 @@ func (s *Scheduler) defaultCostLocked() float64 {
 }
 
 // SetDefaultCost moves the declared default CPU cost. An override stays in effect over it.
+// A queued lease that the default priced takes the new cost.
 func (s *Scheduler) SetDefaultCost(cost float64) {
 	if invalidFloatLimit(cost) {
 		cost = 0
@@ -159,7 +160,18 @@ func (s *Scheduler) SetDefaultCost(cost float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.defaultCost = cost
+	s.repriceLocked()
 	s.planLocked()
+}
+
+// repriceLocked gives the effective default cost to each queued lease that the default priced. Caller holds s.mu.
+func (s *Scheduler) repriceLocked() {
+	cost := s.defaultCostLocked()
+	for _, l := range s.waiting {
+		if l.byDefault {
+			l.cost = cost
+		}
+	}
 }
 
 // MaxConcurrent is the effective count cap: the override when one is set, else the declared value. Zero means no cap.
@@ -229,6 +241,7 @@ func (s *Scheduler) ClearCPUBudgetOverride() {
 }
 
 // OverrideDefaultCost sets the default CPU cost over the declared value. A negative value is ErrInvalidLimit.
+// A queued lease that the default priced takes the new cost.
 func (s *Scheduler) OverrideDefaultCost(cost float64) error {
 	if invalidFloatLimit(cost) {
 		return fmt.Errorf("%w: default cost %v", ErrInvalidLimit, cost)
@@ -236,6 +249,7 @@ func (s *Scheduler) OverrideDefaultCost(cost float64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.costOverride, s.costOverridden = cost, true
+	s.repriceLocked()
 	s.planLocked()
 	return nil
 }
@@ -245,6 +259,7 @@ func (s *Scheduler) ClearDefaultCostOverride() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.costOverride, s.costOverridden = 0, false
+	s.repriceLocked()
 	s.planLocked()
 }
 
@@ -324,6 +339,7 @@ func (s *Scheduler) setOverridesLocked(ov SchedulerOverrides) {
 	}
 	clear(s.groupOverrides)
 	maps.Copy(s.groupOverrides, ov.Groups)
+	s.repriceLocked()
 }
 
 // applyLimits validates and applies a LimitsUpdate atomically, planning queued leases once.

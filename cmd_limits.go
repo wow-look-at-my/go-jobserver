@@ -5,6 +5,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -39,27 +41,17 @@ restarts until cleared or reset back to those defaults.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var u jobserver.LimitsUpdate
 			hasUpdate := false
-			pflags := cmd.Root().PersistentFlags()
-
+			// The flags of this command hide the global ones of the same name, before or after the command name.
 			if cmd.Flags().Changed("jobs") {
 				u.MaxConcurrent = new(jobs)
-				hasUpdate = true
-			} else if pflags.Changed("jobs") {
-				u.MaxConcurrent = new(g.jobs)
 				hasUpdate = true
 			}
 			if cmd.Flags().Changed("budget") {
 				u.Budget = new(budget)
 				hasUpdate = true
-			} else if pflags.Changed("budget") {
-				u.Budget = new(g.budget)
-				hasUpdate = true
 			}
 			if cmd.Flags().Changed("cost") {
 				u.DefaultCost = new(cost)
-				hasUpdate = true
-			} else if pflags.Changed("cost") {
-				u.DefaultCost = new(g.cost)
 				hasUpdate = true
 			}
 			if clearJobs {
@@ -118,6 +110,7 @@ restarts until cleared or reset back to those defaults.`,
 			if resp.Scheduler == nil {
 				return errors.New("the daemon returned no scheduler status")
 			}
+			warnUndeclaredGroups(resp.Scheduler, u.Groups)
 			if asJSON {
 				return printJSON(resp.Scheduler)
 			}
@@ -137,4 +130,23 @@ restarts until cleared or reset back to those defaults.`,
 	f.BoolVar(&reset, "reset", false, "clear all runtime limit overrides back to startup defaults")
 	f.BoolVar(&asJSON, "json", false, "print the raw API answer")
 	return cmd
+}
+
+// warnUndeclaredGroups names each override that was set for a group the scheduler does not declare.
+// The scheduler keeps such an override, and the status does not list it.
+func warnUndeclaredGroups(st *jobserver.SchedulerStatus, set map[string]*int) {
+	declared := map[string]bool{}
+	for _, grp := range st.Groups {
+		declared[grp.Name] = true
+	}
+	names := make([]string, 0, len(set))
+	for name, limit := range set {
+		if limit != nil && !declared[name] {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		fmt.Fprintf(os.Stderr, "group %s is not declared: its override of %d applies when the group is declared\n", name, *set[name])
+	}
 }
