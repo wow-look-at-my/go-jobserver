@@ -134,19 +134,19 @@ restarts until cleared or reset back to those defaults.`,
 
 // warnUndeclaredGroups names each override that was set for a group the scheduler does not declare.
 // The scheduler keeps such an override, and the status does not list it.
-func warnUndeclaredGroups(st *jobserver.SchedulerStatus, set map[string]*int) {
+func warnUndeclaredGroups(st *jobserver.SchedulerStatus, asked map[string]*int) {
 	declared := map[string]bool{}
 	for _, grp := range st.Groups {
 		declared[grp.Name] = true
 	}
-	names := make([]string, 0, len(set))
-	for name, limit := range set {
+	names := make([]string, 0, len(asked))
+	for name, limit := range asked {
 		if limit != nil && !declared[name] {
 			names = append(names, name)
 		}
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		fmt.Fprintf(os.Stderr, "group %s is not declared: its override of %d applies when the group is declared\n", name, *set[name])
+		fmt.Fprintf(os.Stderr, "group %s is not declared: its override of %d applies when the group is declared\n", name, *asked[name])
 	}
 }
