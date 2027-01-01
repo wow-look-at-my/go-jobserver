@@ -134,14 +134,15 @@ type Lease struct {
 	state     QueueState
 	told      bool
 
-	mu         sync.Mutex
-	req        LeaseRequest
-	pid        int
-	actuator   Actuator
-	revoked    chan struct{}
-	reason     string
-	released   bool
-	cpuSeconds float64
+	mu            sync.Mutex
+	req           LeaseRequest
+	pid           int
+	actuator      Actuator
+	revoked       chan struct{}
+	revokedClosed bool
+	reason        string
+	released      bool
+	cpuSeconds    float64
 	// measuredFor is how long the measurements behind cpuSeconds cover.
 	measuredFor time.Duration
 	cpus        float64
@@ -209,9 +210,10 @@ func (l *Lease) RevokeReason() string {
 func (l *Lease) Revoke(reason string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.reason != "" || l.released {
+	if l.revokedClosed || l.released {
 		return
 	}
+	l.revokedClosed = true
 	l.reason = reason
 	close(l.revoked)
 }

@@ -207,11 +207,15 @@ type Admission struct {
 func (s *Scheduler) Admits(req LeaseRequest) (Admission, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if req.Monitor {
+		req.Policy, req.Group, req.Limits = s.monitorPolicy(), "", Limits{}
+	}
 	if req.Group != "" {
 		if _, ok := s.groups[req.Group]; !ok {
 			return Admission{}, fmt.Errorf("%w: %q", ErrUnknownGroup, req.Group)
 		}
 	}
+	req.Policy = req.Policy.normalize()
 	cost, _ := s.priceLocked(req)
 	a := Admission{Cost: cost}
 	st, ok := s.fitLocked(s.planStateLocked(), req, a.Cost)

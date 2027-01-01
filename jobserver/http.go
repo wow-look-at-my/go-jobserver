@@ -15,33 +15,49 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
+
+	"github.com/wow-look-at-my/router"
 )
 
 // maxRequestBody bounds the size of one JSON or spec POST body.
 const maxRequestBody = 4 << 20
 
+// sameOriginAuth rejects cross-origin browser requests on mutating routes.
+type sameOriginAuth struct {
+	cop *http.CrossOriginProtection
+}
+
+func (a *sameOriginAuth) Authorize(w http.ResponseWriter, r *http.Request) bool {
+	if err := a.cop.Check(r); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
 // Mux returns the HTTP routes the dashboard and the JSON API answer on.
-func (s *Server) Mux() *http.ServeMux {
-	mux := http.NewServeMux()
-	cop := http.NewCrossOriginProtection()
-	post := func(h http.HandlerFunc) http.Handler { return cop.Handler(h) }
-	mux.HandleFunc("GET /{$}", s.pageDashboard)
-	mux.HandleFunc("GET /job/{id}", s.pageJob)
-	mux.HandleFunc("GET /api/jobs", s.apiList)
-	mux.Handle("POST /api/jobs", post(s.apiEnqueue))
-	mux.Handle("POST /api/interrupt", post(s.apiInterrupt))
-	mux.Handle("POST /api/interrupt/{id}", post(s.apiInterruptID))
-	mux.Handle("POST /api/", post(s.apiCall))
-	mux.HandleFunc("GET /api/jobs/{id}", s.apiGet)
-	mux.HandleFunc("GET /api/jobs/{id}/logs", s.apiLogs)
-	mux.HandleFunc("GET /api/stats", s.apiStats)
-	mux.HandleFunc("GET /api/limits", s.apiGetLimits)
-	mux.HandleFunc("POST /api/limits", s.apiSetLimits)
-	mux.HandleFunc("PATCH /api/limits", s.apiSetLimits)
-	mux.HandleFunc("PUT /api/limits", s.apiSetLimits)
-	s.viewRoutes(mux)
-	return mux
+func (s *Server) Mux() *router.Router {
+	r := router.New()
+	sameOrigin := &sameOriginAuth{cop: http.NewCrossOriginProtection()}
+	r.Register(sameOrigin)
+	r.HandleFunc("GET /{$}", router.Allow, s.pageDashboard)
+	r.HandleFunc("GET /job/{id}", router.Allow, s.pageJob)
+	r.HandleFunc("GET /api/jobs", router.Allow, s.apiList)
+	r.HandleFunc("POST /api/jobs", sameOrigin, s.apiEnqueue)
+	r.HandleFunc("POST /api/interrupt", sameOrigin, s.apiInterrupt)
+	r.HandleFunc("POST /api/interrupt/{id}", sameOrigin, s.apiInterruptID)
+	r.HandleFunc("POST /api/", sameOrigin, s.apiCall)
+	r.HandleFunc("GET /api/jobs/{id}", router.Allow, s.apiGet)
+	r.HandleFunc("GET /api/jobs/{id}/logs", router.Allow, s.apiLogs)
+	r.HandleFunc("GET /api/stats", router.Allow, s.apiStats)
+	r.HandleFunc("GET /api/limits", router.Allow, s.apiGetLimits)
+	r.HandleFunc("POST /api/limits", sameOrigin, s.apiSetLimits)
+	r.HandleFunc("PATCH /api/limits", sameOrigin, s.apiSetLimits)
+	r.HandleFunc("PUT /api/limits", sameOrigin, s.apiSetLimits)
+	s.viewRoutes(r)
+	return r
 }
 
 // Timeouts on a client.
@@ -89,7 +105,7 @@ func (s *Server) startUnix() error {
 	if n := len(s.cfg.UnixSocket); n > unixPathLimit {
 		return fmt.Errorf("go-jobserver: unix socket path is %d bytes and %s allows %d: pass --socket with a shorter path, or --no-socket to use the ipc service", n, runtime.GOOS, unixPathLimit)
 	}
-	if err := os.MkdirAll(filepath.Dir(s.cfg.UnixSocket), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(s.cfg.UnixSocket), 0o700); err != nil {
 		return err
 	}
 	ln, err := listenUnix(s.cfg.UnixSocket)
@@ -107,12 +123,15 @@ func (s *Server) startUnix() error {
 	return nil
 }
 
-// listenUnix binds a file socket, clearing a leftover one that no process
-// answers on. A socket another daemon holds, or a non-socket file, is left alone and reported.
+// listenUnix binds a file socket, clearing a leftover one that refuses connections.
+// A live daemon's socket, an inaccessible socket, or a non-socket file is left alone and reported.
 func listenUnix(path string) (net.Listener, error) {
 	ln, err := net.Listen("unix", path)
 	if err == nil {
-		_ = os.Chmod(path, 0o600)
+		if cerr := os.Chmod(path, 0o600); cerr != nil {
+			_ = ln.Close()
+			return nil, fmt.Errorf("go-jobserver: unix socket %s: %w", path, cerr)
+		}
 		return ln, nil
 	}
 	if !isAddrInUse(err) {
@@ -130,6 +149,9 @@ func listenUnix(path string) (net.Listener, error) {
 		conn.Close()
 		return nil, fmt.Errorf("go-jobserver: unix socket %s: another daemon is listening", path)
 	}
+	if !isConnRefused(derr) {
+		return nil, fmt.Errorf("go-jobserver: unix socket %s: %w", path, derr)
+	}
 	if rerr := os.Remove(path); rerr != nil {
 		return nil, fmt.Errorf("go-jobserver: unix socket %s: stale and %w", path, rerr)
 	}
@@ -137,12 +159,19 @@ func listenUnix(path string) (net.Listener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("go-jobserver: unix socket %s: %w", path, err)
 	}
-	_ = os.Chmod(path, 0o600)
+	if cerr := os.Chmod(path, 0o600); cerr != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("go-jobserver: unix socket %s: %w", path, cerr)
+	}
 	return ln, nil
 }
 
 func isAddrInUse(err error) bool {
-	return errors.Is(err, os.ErrExist) || strings.Contains(err.Error(), "address already in use")
+	return errors.Is(err, os.ErrExist) || errors.Is(err, syscall.EADDRINUSE) || strings.Contains(err.Error(), "address already in use")
+}
+
+func isConnRefused(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || strings.Contains(err.Error(), "connection refused")
 }
 
 // httpServer closes a TCP listener and its server.
@@ -233,18 +262,22 @@ func (s *Server) apiGetLimits(w http.ResponseWriter, r *http.Request) {
 
 // apiSetLimits answers POST, PATCH and PUT /api/limits with either a request envelope or a flat LimitsUpdate body.
 func (s *Server) apiSetLimits(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	body, status, err := readBody(w, r)
 	if err != nil {
-		s.writeJSONStatus(w, http.StatusBadRequest, Response{OK: false, Error: err.Error(), Code: CodeBadRequest})
+		s.writeJSONStatus(w, status, badRequestResp(err))
 		return
 	}
 	req, err := decodeLimitsRequest(body)
 	if err != nil {
-		s.writeJSONStatus(w, http.StatusBadRequest, Response{OK: false, Error: err.Error(), Code: CodeBadRequest})
+		s.writeJSONStatus(w, http.StatusBadRequest, badRequestResp(err))
 		return
 	}
-	resp := s.Handle(req)
+	resp := s.HandleContext(r.Context(), req)
 	s.writeJSONStatus(w, statusFor(resp), resp)
+}
+
+func badRequestResp(err error) Response {
+	return Response{OK: false, Error: err.Error(), Code: CodeBadRequest}
 }
 
 func readBody(w http.ResponseWriter, r *http.Request) ([]byte, int, error) {
@@ -264,12 +297,12 @@ func readBody(w http.ResponseWriter, r *http.Request) ([]byte, int, error) {
 func (s *Server) apiEnqueue(w http.ResponseWriter, r *http.Request) {
 	body, status, err := readBody(w, r)
 	if err != nil {
-		s.writeJSONStatus(w, status, Failure(err))
+		s.writeJSONStatus(w, status, badRequestResp(err))
 		return
 	}
 	spec, err := decodeSpec(body)
 	if err != nil {
-		s.writeJSONStatus(w, http.StatusBadRequest, Failure(err))
+		s.writeJSONStatus(w, http.StatusBadRequest, badRequestResp(err))
 		return
 	}
 	resp := s.HandleContext(r.Context(), Request{Op: OpEnqueue, Spec: spec})
@@ -280,7 +313,7 @@ func (s *Server) apiEnqueue(w http.ResponseWriter, r *http.Request) {
 func (s *Server) apiInterrupt(w http.ResponseWriter, r *http.Request) {
 	body, status, err := readBody(w, r)
 	if err != nil {
-		s.writeJSONStatus(w, status, Failure(err))
+		s.writeJSONStatus(w, status, badRequestResp(err))
 		return
 	}
 	trimmed := bytes.TrimSpace(body)
@@ -291,7 +324,7 @@ func (s *Server) apiInterrupt(w http.ResponseWriter, r *http.Request) {
 	}
 	var req Request
 	if err := json.Unmarshal(trimmed, &req); err != nil {
-		s.writeJSONStatus(w, http.StatusBadRequest, Failure(err))
+		s.writeJSONStatus(w, http.StatusBadRequest, badRequestResp(err))
 		return
 	}
 	if req.Op != "" && req.Op != OpInterrupt && req.Op != OpInterruptAll {
@@ -319,19 +352,19 @@ func (s *Server) apiInterruptID(w http.ResponseWriter, r *http.Request) {
 func (s *Server) apiCall(w http.ResponseWriter, r *http.Request) {
 	op := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/"), "/")
 	if strings.Contains(op, "/") {
-		s.writeJSONStatus(w, http.StatusNotFound, Failure(fmt.Errorf("go-jobserver: no route %s", r.URL.Path)))
+		s.writeJSONStatus(w, http.StatusNotFound, Response{OK: false, Error: fmt.Sprintf("go-jobserver: no route %s", r.URL.Path), Code: CodeNotFound})
 		return
 	}
 	body, status, err := readBody(w, r)
 	if err != nil {
-		s.writeJSONStatus(w, status, Failure(err))
+		s.writeJSONStatus(w, status, badRequestResp(err))
 		return
 	}
 	req := Request{Op: op}
 	if len(bytes.TrimSpace(body)) > 0 {
 		var bodyReq Request
 		if err := json.Unmarshal(body, &bodyReq); err != nil {
-			s.writeJSONStatus(w, http.StatusBadRequest, Failure(err))
+			s.writeJSONStatus(w, http.StatusBadRequest, badRequestResp(err))
 			return
 		}
 		if bodyReq.Op != "" && op != "" && bodyReq.Op != op {

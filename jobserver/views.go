@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+
+	"github.com/wow-look-at-my/router"
 )
 
 // GraphNode is one task in the graph view.
@@ -120,25 +122,25 @@ func (s *Server) MonitorViews() []MonitorView {
 }
 
 // viewRoutes adds the view routes to the HTTP API.
-func (s *Server) viewRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/graph", func(w http.ResponseWriter, r *http.Request) {
+func (s *Server) viewRoutes(r *router.Router) {
+	r.HandleFunc("GET /api/graph", router.Allow, func(w http.ResponseWriter, r *http.Request) {
 		g := s.Graph()
 		s.writeJSON(w, Response{OK: true, Graph: &g, Summary: g.Summary})
 	})
-	mux.HandleFunc("GET /api/monitors", func(w http.ResponseWriter, r *http.Request) {
+	r.HandleFunc("GET /api/monitors", router.Allow, func(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, s.HandleContext(r.Context(), Request{Op: OpMonitors}))
 	})
-	mux.HandleFunc("GET /api/kinds", func(w http.ResponseWriter, r *http.Request) {
+	r.HandleFunc("GET /api/kinds", router.Allow, func(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, s.HandleContext(r.Context(), Request{Op: OpKinds}))
 	})
-	mux.HandleFunc("GET /api/why/{id}", func(w http.ResponseWriter, r *http.Request) {
+	r.HandleFunc("GET /api/why/{id}", router.Allow, func(w http.ResponseWriter, r *http.Request) {
 		resp := s.HandleContext(r.Context(), Request{Op: OpWhy, ID: r.PathValue("id")})
 		s.writeJSONStatus(w, statusFor(resp), resp)
 	})
-	mux.HandleFunc("GET /api/scheduler", func(w http.ResponseWriter, r *http.Request) {
+	r.HandleFunc("GET /api/scheduler", router.Allow, func(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, s.HandleContext(r.Context(), Request{Op: OpScheduler}))
 	})
-	mux.HandleFunc("GET /api/occupancy", func(w http.ResponseWriter, r *http.Request) {
+	r.HandleFunc("GET /api/occupancy", router.Allow, func(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, s.HandleContext(r.Context(), Request{Op: OpOccupancy}))
 	})
 }

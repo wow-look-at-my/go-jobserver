@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// AddDep adds one dependency to a job that has not finished.
+// AddDep adds one dependency to a job that has not started or finished.
 func (s *Store) AddDep(id, dep string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -15,7 +15,7 @@ func (s *Store) AddDep(id, dep string) error {
 	if err != nil {
 		return err
 	}
-	if j.State.Terminal() {
+	if j.State.Terminal() || j.State == StateRunning {
 		return fmt.Errorf("%w: %s is %s", ErrBadState, j.ID, j.State)
 	}
 	dep = CanonicalID(dep)
@@ -40,7 +40,7 @@ func (s *Store) AddDep(id, dep string) error {
 	return s.save(j, nil)
 }
 
-// SetDeps replaces a job's dependency list, rejecting cycles.
+// SetDeps replaces a job's dependency list, rejecting running/terminal tasks and cycles.
 func (s *Store) SetDeps(id string, deps []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -48,7 +48,7 @@ func (s *Store) SetDeps(id string, deps []string) error {
 	if err != nil {
 		return err
 	}
-	if j.State.Terminal() {
+	if j.State.Terminal() || j.State == StateRunning {
 		return fmt.Errorf("%w: %s is %s", ErrBadState, j.ID, j.State)
 	}
 	next := ValidDeps(deps)
@@ -67,6 +67,17 @@ func (s *Store) SetDeps(id string, deps []string) error {
 	}
 	j.Deps = next
 	return s.save(j, nil)
+}
+
+// depsSatisfiedLocked reports whether every dependency of j exists and has fired j's trigger. Caller holds s.mu.
+func (s *Store) depsSatisfiedLocked(j *Job) bool {
+	for _, d := range j.Deps {
+		dep, err := s.lookup(d)
+		if err != nil || dep == nil || !fired(j.Trigger, dep) {
+			return false
+		}
+	}
+	return true
 }
 
 // setState records a new lifecycle state for a job. Caller holds s.mu for writing.
@@ -101,7 +112,7 @@ func (s *Store) Activate(id string) error {
 	if j.State == StateActive {
 		return nil
 	}
-	if j.State != StateDraft && j.State != StateBlocked {
+	if j.State != StateDraft {
 		return fmt.Errorf("%w: %s is %s", ErrBadState, j.ID, j.State)
 	}
 	return s.setState(j.ID, StateActive, "")
@@ -118,7 +129,7 @@ func (s *Store) Start(id string) error {
 	return s.startLocked(j)
 }
 
-// startIfActive starts a job only if it is StateActive.
+// startIfActive starts a job only if it is StateActive and its dependencies are satisfied.
 func (s *Store) startIfActive(id string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -126,7 +137,7 @@ func (s *Store) startIfActive(id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if j.State != StateActive {
+	if j.State != StateActive || !s.depsSatisfiedLocked(j) {
 		return false, nil
 	}
 	return true, s.startLocked(j)
@@ -174,6 +185,9 @@ func (s *Store) SetPolicy(id string, policy JobPolicy) error {
 
 // FinishCPU records how much CPU a job's process tree used across its run.
 func (s *Store) FinishCPU(id string, seconds float64) error {
+	if invalidFloatLimit(seconds) {
+		return fmt.Errorf("%w: invalid CPU seconds %v", ErrBadState, seconds)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j, err := s.rec(id)
@@ -236,7 +250,7 @@ func (s *Store) finishCached(id, identity, cacheOf string, artifacts []Artifact)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j, err := s.rec(id)
-	if err != nil || j.State != StateActive {
+	if err != nil || j.State != StateActive || !s.depsSatisfiedLocked(j) {
 		return false, err
 	}
 	j.Identity = identity

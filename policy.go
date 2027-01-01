@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/spf13/pflag"
@@ -56,13 +57,24 @@ func (p *policyFlags) bind(fs *pflag.FlagSet) {
 	}
 }
 
-// policy turns the flags into a job policy.
-func (p *policyFlags) policy() jobserver.JobPolicy {
+// policy turns the flags into a job policy, rejecting invalid CPU counts or affinity lists.
+func (p *policyFlags) policy() (jobserver.JobPolicy, error) {
+	if math.IsNaN(p.cost) || math.IsInf(p.cost, 0) || p.cost < 0 {
+		return jobserver.JobPolicy{}, fmt.Errorf("--cpu must be a finite non-negative number: %v", p.cost)
+	}
+	var cpus []int
+	if p.affinity.set {
+		var err error
+		cpus, err = jobserver.ParseCPUsStrict(p.affinity.value)
+		if err != nil {
+			return jobserver.JobPolicy{}, fmt.Errorf("--affinity: %w", err)
+		}
+	}
 	return jobserver.JobPolicy{
 		Cost: p.cost,
 		Affinity: jobserver.AffinitySettings{
 			Enabled: p.affinity.set,
-			CPUs:    jobserver.ParseCPUs(p.affinity.value),
+			CPUs:    cpus,
 			Exempt:  p.mechExempt(jobserver.MechAffinity),
 			Only:    p.mechOnly(jobserver.MechAffinity),
 		},
@@ -77,7 +89,7 @@ func (p *policyFlags) policy() jobserver.JobPolicy {
 			Exempt:  p.mechExempt(jobserver.MechFreeze),
 			Only:    p.mechOnly(jobserver.MechFreeze),
 		},
-	}
+	}, nil
 }
 
 // mechExempt is one mechanism's exemption list: its own flag when given,

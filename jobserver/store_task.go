@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 )
 
@@ -21,7 +23,38 @@ type taskMeta struct {
 
 func (m taskMeta) applyTo(j *Job) {
 	j.Inbox, j.Trigger, j.Description, j.Timeout = m.Inbox, m.Trigger, m.Description, m.Timeout
-	j.Priority, j.Spec = m.Priority, m.Spec
+	j.Priority = maps.Clone(m.Priority)
+	j.Spec = slices.Clone(m.Spec)
+}
+
+// createOrReuse atomically reuses an unfinished task matching spec.Key (when set and !Force) or creates a new one.
+func (s *Store) createOrReuse(spec *Spec, meta *taskMeta) (*Job, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return nil, false, errStoreClosed
+	}
+	if spec.Key != "" && !spec.Force {
+		inbox := inboxKey(DefaultInboxName)
+		if meta != nil && meta.Inbox != "" {
+			inbox = inboxKey(meta.Inbox)
+		}
+		var match *Job
+		for id := range each(s.idx.live[inbox]) {
+			j := s.jobs[id]
+			if j == nil || j.Key != spec.Key {
+				continue
+			}
+			if match == nil || j.Created.Before(match.Created) || (j.Created.Equal(match.Created) && j.ID < match.ID) {
+				match = j
+			}
+		}
+		if match != nil {
+			return match, true, nil
+		}
+	}
+	j, err := s.createLocked(spec, meta)
+	return j, false, err
 }
 
 // liveRecord returns the record of a task, or nil. Read its fields only inside Read, because the store changes it under s.mu.
@@ -79,10 +112,10 @@ func (s *Store) SetResult(id string, result json.RawMessage) error {
 	if len(result) > 0 && !json.Valid(result) {
 		return fmt.Errorf("jobserver: task %s: the result is not valid JSON", j.ID)
 	}
+	prevResult, prevSeq := j.Result, j.Seq
 	j.Result = append(json.RawMessage(nil), result...)
-	s.seq++
-	j.Seq = s.seq
-	s.idx.put(j)
+	nextSeq := s.seq + 1
+	j.Seq = nextSeq
 	err = s.inTx(func(tx *sql.Tx) error {
 		if err := writeResult(tx, j.ID, j.Result); err != nil {
 			return err
@@ -92,9 +125,13 @@ func (s *Store) SetResult(id string, result json.RawMessage) error {
 		}
 		return remember(tx, j)
 	})
-	if rerr := s.retain(j); err == nil {
-		err = rerr
+	if err != nil {
+		j.Result, j.Seq = prevResult, prevSeq
+		return err
 	}
+	s.seq = nextSeq
+	s.idx.put(j)
+	err = s.retain(j)
 	s.bump()
 	return err
 }
@@ -130,9 +167,9 @@ func (s *Store) finishTask(id string, result json.RawMessage, st State, exitCode
 	j.MonitorStatus = nil
 	delete(s.reasonAt, j.ID)
 	d := closeOpen(j, j.Finished)
-	s.seq++
-	j.Seq = s.seq
-	s.idx.put(j)
+	prevSeq := j.Seq
+	nextSeq := s.seq + 1
+	j.Seq = nextSeq
 	err = s.inTx(func(tx *sql.Tx) error {
 		if len(result) > 0 {
 			if err := writeResult(tx, j.ID, j.Result); err != nil {
@@ -147,9 +184,13 @@ func (s *Store) finishTask(id string, result json.RawMessage, st State, exitCode
 		}
 		return remember(tx, j)
 	})
-	if rerr := s.retain(j); err == nil {
-		err = rerr
+	if err != nil {
+		j.Seq = prevSeq
+		return false, err
 	}
+	s.seq = nextSeq
+	s.idx.put(j)
+	err = s.retain(j)
 	s.bump()
 	if cerr := s.closeLog(j.ID); err == nil {
 		err = cerr
@@ -166,7 +207,7 @@ func (s *Store) startTaken(id, consumer, name string) error {
 	if err != nil {
 		return err
 	}
-	if j.State != StateActive {
+	if j.State != StateActive || !s.depsSatisfiedLocked(j) {
 		return fmt.Errorf("%w: %s is %s", ErrBadState, j.ID, j.State)
 	}
 	j.ConsumerName = name

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -433,8 +434,12 @@ func TestCLIRunsTheDaemonAndReportsCPU(t *testing.T) {
 
 	sock := filepath.Join(dir, "go-jobserver.sock")
 	require.Eventually(t, func() bool {
-		_, err := os.Stat(sock)
-		return err == nil
+		conn, err := net.DialTimeout("unix", sock, 50*time.Millisecond)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
 	}, 30*time.Second, 10*time.Millisecond, "the daemon must publish its socket")
 
 	idOut, err := capture(t, func() error {

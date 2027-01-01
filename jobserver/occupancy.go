@@ -76,12 +76,28 @@ type occupancyBook struct {
 
 // add files one sample in the bucket that covers now.
 func (b *occupancyBook) add(now time.Time, s occupancySample) {
-	start := now.Truncate(OccupancyBucketSpan)
-	if n := len(b.buckets); n == 0 || !b.buckets[n-1].out.Start.Equal(start) {
+	start := now.UTC().Truncate(OccupancyBucketSpan)
+	var k *occupancyBucket
+	if n := len(b.buckets); n == 0 || start.After(b.buckets[n-1].out.Start) {
 		b.buckets = append(b.buckets, occupancyBucket{out: OccupancyBucket{Start: start}})
 		b.prune(start)
+		k = &b.buckets[len(b.buckets)-1]
+	} else if b.buckets[n-1].out.Start.Equal(start) {
+		k = &b.buckets[n-1]
+	} else {
+		for i := n - 2; i >= 0; i-- {
+			if b.buckets[i].out.Start.Equal(start) {
+				k = &b.buckets[i]
+				break
+			}
+			if b.buckets[i].out.Start.Before(start) {
+				break
+			}
+		}
+		if k == nil {
+			return
+		}
 	}
-	k := &b.buckets[len(b.buckets)-1]
 	o := &k.out
 	o.Samples++
 	o.Budget = s.budget

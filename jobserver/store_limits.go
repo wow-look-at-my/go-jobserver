@@ -30,6 +30,9 @@ func (s *Store) loadLimitsLocked() error {
 	if err := json.Unmarshal([]byte(raw), &ov); err != nil {
 		return fmt.Errorf("jobserver: decode %s: %w", metaSchedulerLimits, err)
 	}
+	if err := ov.validate(); err != nil {
+		return fmt.Errorf("jobserver: %s: %w", metaSchedulerLimits, err)
+	}
 	s.limits = ov.clone()
 	return nil
 }
@@ -44,9 +47,15 @@ func (s *Store) SchedulerLimits() SchedulerOverrides {
 // SetSchedulerLimits persists active runtime limit overrides to the meta table,
 // deleting the row when all overrides are cleared.
 func (s *Store) SetSchedulerLimits(ov SchedulerOverrides) error {
+	if err := ov.validate(); err != nil {
+		return err
+	}
 	ov = ov.clone()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return fmt.Errorf("jobserver: store is closed")
+	}
 	err := s.inTx(func(tx *sql.Tx) error {
 		if ov.Empty() {
 			_, err := tx.Exec(`DELETE FROM meta WHERE key = ?`, metaSchedulerLimits)

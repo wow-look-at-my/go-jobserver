@@ -169,7 +169,9 @@ func (s *Scheduler) repriceLocked() {
 	cost := s.defaultCostLocked()
 	for _, l := range s.waiting {
 		if l.byDefault {
+			l.mu.Lock()
 			l.cost = cost
+			l.mu.Unlock()
 		}
 	}
 }
@@ -265,8 +267,11 @@ func (s *Scheduler) ClearDefaultCostOverride() {
 
 // OverrideGroup sets a group's limit over its declared limit. The scheduler keeps
 // an override for a group that is not declared, and applies it when SetGroups
-// declares the group. A limit below one is ErrInvalidLimit.
+// declares the group. An empty name or a limit below one is ErrInvalidLimit.
 func (s *Scheduler) OverrideGroup(name string, limit int) error {
+	if name == "" {
+		return fmt.Errorf("%w: empty group name", ErrInvalidLimit)
+	}
 	if limit < 1 {
 		return fmt.Errorf("%w: group %q limit %d", ErrInvalidLimit, name, limit)
 	}
@@ -311,14 +316,20 @@ func (s *Scheduler) overridesLocked() SchedulerOverrides {
 
 // ApplyOverrides replaces the scheduler's runtime overrides atomically and plans queued leases once.
 func (s *Scheduler) ApplyOverrides(ov SchedulerOverrides) error {
+	_, err := s.applyOverridesStatus(ov)
+	return err
+}
+
+// applyOverridesStatus replaces the scheduler's runtime overrides atomically and returns the updated status.
+func (s *Scheduler) applyOverridesStatus(ov SchedulerOverrides) (SchedulerStatus, error) {
 	if err := ov.validate(); err != nil {
-		return err
+		return SchedulerStatus{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.setOverridesLocked(ov)
 	s.planLocked()
-	return nil
+	return s.statusLocked(), nil
 }
 
 func (s *Scheduler) setOverridesLocked(ov SchedulerOverrides) {

@@ -125,6 +125,12 @@ func (l *Lease) key() string {
 	return fmt.Sprintf("#%d", l.seq)
 }
 
+// sampleKey uniquely identifies a lease inside one sampler call, even if a
+// user lease ID matches another lease's "#<seq>" fallback name.
+func (l *Lease) sampleKey() string {
+	return fmt.Sprintf("seq:%d", l.seq)
+}
+
 // tick takes one sample, enforces limits, and brings the budget controls in
 // line. It decides with mu held, and makes the control calls after.
 func (g *governor) tick() {
@@ -139,7 +145,7 @@ func (g *governor) tick() {
 		}
 		targets = append(targets, target{l: l, req: req, pid: pid, a: a})
 		if a == nil {
-			roots[l.key()] = pid
+			roots[l.sampleKey()] = pid
 		}
 	}
 	reading := g.sampler.Sample(roots)
@@ -198,7 +204,7 @@ func (g *governor) measure(targets []target, reading Reading, now time.Time) map
 		var span time.Duration
 		if t.a != nil {
 			cpus, ok := t.a.Usage()
-			if !ok {
+			if !ok || invalidFloatLimit(cpus) {
 				continue
 			}
 			from, had := last[t.l]
@@ -207,8 +213,8 @@ func (g *governor) measure(targets []target, reading Reading, now time.Time) map
 			}
 			rate, span = cpus, now.Sub(from)
 		} else {
-			r, ok := reading.Jobs[t.l.key()]
-			if !reading.OK || !ok {
+			r, ok := reading.Jobs[t.l.sampleKey()]
+			if !reading.OK || !ok || invalidFloatLimit(r) {
 				continue
 			}
 			rate, span = r, reading.Window
@@ -218,7 +224,7 @@ func (g *governor) measure(targets []target, reading Reading, now time.Time) map
 		t.l.cpus = rate
 		t.l.measured = true
 		if span > 0 {
-			if seconds := rate * span.Seconds(); seconds > 0 {
+			if seconds := rate * span.Seconds(); seconds > 0 && !invalidFloatLimit(seconds) {
 				t.l.cpuSeconds += seconds
 			}
 			t.l.measuredFor += span

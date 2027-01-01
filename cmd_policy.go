@@ -18,7 +18,10 @@ func newPolicyCmd(g *globals) *cobra.Command {
 The flags say what the policy is now, so a flag left out turns its mechanism off.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			policy := pol.policy()
+			policy, err := pol.policy()
+			if err != nil {
+				return err
+			}
 			resp, err := do(g, jobserver.Request{Op: jobserver.OpPolicy, ID: args[0], Policy: &policy})
 			if err != nil {
 				return err

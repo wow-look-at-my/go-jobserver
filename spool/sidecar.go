@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +14,9 @@ import (
 
 	"github.com/wow-look-at-my/go-jobserver/jobserver"
 )
+
+// maxSidecarBytes bounds a task sidecar read so a corrupt or hostile file cannot exhaust memory.
+const maxSidecarBytes = 4 << 10
 
 // sidecarBody is the content of a task sidecar. Mtime is the file's modification time when the task was added.
 type sidecarBody struct {
@@ -58,12 +62,20 @@ func (s *Spool) record(e entry, task *jobserver.Task) error {
 // A sidecar for another version of the file, or for a task the server does not know, is removed, and known is false.
 func (s *Spool) resume(e entry) (task *jobserver.Task, known bool, err error) {
 	path := s.sidecar(e.name)
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxSidecarBytes+1))
+	_ = f.Close()
+	if err != nil {
+		return nil, false, err
+	}
+	if len(data) > maxSidecarBytes {
+		return nil, false, s.drop(path, "the sidecar is too large")
 	}
 	var body sidecarBody
 	if err := json.Unmarshal(data, &body); err != nil || body.Task == "" || body.Mtime != e.mtime.UnixNano() {

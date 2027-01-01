@@ -111,7 +111,8 @@ func applyAffinity(pid int, cpus []int) controlResult {
 			return controlResult{outcome: OutcomeApplied, detail: "cpus " + joinInts(cpus),
 				prior: prior, hadPrior: had}
 		} else if !missingCall(err) {
-			return controlResult{outcome: OutcomeRefused, detail: err.Error()}
+			out, detail := refused(err)
+			return controlResult{outcome: out, detail: detail}
 		}
 		return windowsAffinity(pid, cpus)
 	}
@@ -135,7 +136,8 @@ func revertAffinity(c Control, cpus int) controlResult {
 			if err := setAffinitySyscall(c.PID, c.Prior); err == nil {
 				return appliedResult(OutcomeReverted, "cpus "+joinInts(c.Prior))
 			} else if !missingCall(err) {
-				return appliedResult(OutcomeRefused, err.Error())
+				out, detail := refused(err)
+				return appliedResult(out, detail)
 			}
 		}
 		return windowsAffinityRevert(c)
@@ -177,7 +179,8 @@ func applyNice(pid, nice int, host hostFacts) controlResult {
 			return controlResult{outcome: OutcomeApplied, detail: "nice " + strconv.Itoa(nice),
 				prior: prior, hadPrior: prior != nil}
 		} else if !missingCall(err) {
-			return controlResult{outcome: OutcomeRefused, detail: err.Error()}
+			out, detail := refused(err)
+			return controlResult{outcome: out, detail: detail}
 		}
 		return windowsPriority(pid, nice)
 	}
@@ -256,7 +259,8 @@ func revertNice(c Control) controlResult {
 			if err := setNiceTo(c.PID, c.Prior[0]); err == nil {
 				return appliedResult(OutcomeReverted, "nice "+strconv.Itoa(c.Prior[0])+" back")
 			} else if !missingCall(err) {
-				return appliedResult(OutcomeRefused, err.Error())
+				out, detail := refused(err)
+				return appliedResult(out, detail)
 			}
 		}
 		return windowsPriorityRevert(c)

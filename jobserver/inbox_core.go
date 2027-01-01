@@ -162,6 +162,7 @@ func (c *inboxCore) offer(j *Job) {
 	order := &leaseOrder{keys: c.keys, prio: g.prio, rank: c.rank, arrival: g.created.UnixNano()}
 	// The request joins the queue here, in the order of the offers. A free slot goes to the task offered first.
 	l, err := c.s.sched.enqueue(req, order, notify)
+	c.runs.Add(1)
 	go c.acquire(ctx, g, l, err, notify)
 }
 
@@ -192,6 +193,7 @@ func (c *inboxCore) queueNotifier(id string) func(QueueState) {
 // acquire waits for the admission of a lease that offer enqueued, and hands the task to its runner or its consumer.
 // err is the error of the enqueue.
 func (c *inboxCore) acquire(ctx context.Context, g *grant, l *Lease, err error, notify func(QueueState)) {
+	defer c.runs.Done()
 	if err == nil {
 		l, err = c.s.sched.wait(ctx, l)
 	}
@@ -256,10 +258,10 @@ func (c *inboxCore) acquire(ctx context.Context, g *grant, l *Lease, err error, 
 func (c *inboxCore) runTask(ctx context.Context, g *grant) {
 	defer c.runs.Done()
 	defer c.s.Wake()
+	parent := ctx
+	var stop context.CancelFunc
 	if g.timeout > 0 {
-		var stop context.CancelFunc
 		ctx, stop = context.WithTimeout(ctx, g.timeout)
-		defer stop()
 	}
 	go func() {
 		select {
@@ -269,6 +271,11 @@ func (c *inboxCore) runTask(ctx context.Context, g *grant) {
 		}
 	}()
 	result, err := c.run(ctx, g.spec)
+	timedOut := parent.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded)
+	canceled := ctx.Err() != nil
+	if stop != nil {
+		stop()
+	}
 	revoked := g.lease.RevokeReason()
 	c.mu.Lock()
 	_, still := c.out[g.id]
@@ -277,15 +284,15 @@ func (c *inboxCore) runTask(ctx context.Context, g *grant) {
 	c.mu.Unlock()
 	c.s.settle(g.id, g.lease)
 	defer g.cancel()
-	if !still || (closing && ctx.Err() != nil) {
+	if !still || (closing && canceled) {
 		return
 	}
 	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		c.s.finish(g.id, StateFailed, -1, msgTimedOut, nil, -1)
-	case ctx.Err() != nil && revoked != "":
+	case revoked != "":
 		c.s.finish(g.id, StateFailed, -1, "revoked by the scheduler: "+revoked, nil, -1)
-	case ctx.Err() != nil:
+	case timedOut:
+		c.s.finish(g.id, StateFailed, -1, msgTimedOut, nil, -1)
+	case canceled:
 		c.s.finish(g.id, StateCancelled, -1, msgCancelled, nil, -1)
 	default:
 		c.s.settleTask(g.id, result, err)
@@ -347,11 +354,14 @@ func (c *inboxCore) expire(id string) {
 		return
 	}
 	g := c.out[id]
-	delete(c.out, id)
-	c.mu.Unlock()
 	if g == nil {
+		c.mu.Unlock()
 		return
 	}
+	delete(c.out, id)
+	c.runs.Add(1)
+	c.mu.Unlock()
+	defer c.runs.Done()
 	c.s.settle(id, g.lease)
 	c.s.finish(id, StateFailed, -1, msgTimedOut, nil, -1)
 	c.s.Wake()

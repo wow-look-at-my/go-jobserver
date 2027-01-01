@@ -193,6 +193,17 @@ func (s *Server) isStopped() bool {
 	return s.stopped
 }
 
+// withdrawTask cancels any queued or admitted lease for j without disturbing a running task.
+func (s *Server) withdrawTask(j *Job) {
+	if j.Inbox == "" {
+		s.defCore.forgetQueued(j.ID)
+		return
+	}
+	if c := s.inbox(j.Inbox); c != nil {
+		c.forgetQueued(j.ID)
+	}
+}
+
 // Stop refuses new tasks, cancels queued ones, cancels the context of running ones and waits for them. It is idempotent.
 func (s *Server) Stop() {
 	s.mu.Lock()
@@ -205,6 +216,8 @@ func (s *Server) Stop() {
 	s.drain(DefaultInboxName)
 	for _, c := range cores {
 		s.drain(c.name)
+	}
+	for _, c := range cores {
 		c.stopAll()
 	}
 	s.InterruptAll()
