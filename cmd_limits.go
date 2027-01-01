@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/wow-look-at-my/go-containers/set"
 	"github.com/wow-look-at-my/go-jobserver/jobserver"
 )
 
@@ -135,13 +136,13 @@ restarts until cleared or reset back to those defaults.`,
 // warnUndeclaredGroups names each override that was set for a group the scheduler does not declare.
 // The scheduler keeps such an override, and the status does not list it.
 func warnUndeclaredGroups(st *jobserver.SchedulerStatus, asked map[string]*int) {
-	declared := map[string]bool{}
+	declared := set.New[string]()
 	for _, grp := range st.Groups {
-		declared[grp.Name] = true
+		declared.Add(grp.Name)
 	}
 	names := make([]string, 0, len(asked))
 	for name, limit := range asked {
-		if limit != nil && !declared[name] {
+		if limit != nil && !declared.Contains(name) {
 			names = append(names, name)
 		}
 	}
