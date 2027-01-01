@@ -59,9 +59,10 @@ func openClassBook(path string, logf func(string, ...any)) *classBook {
 	}
 	for i := range list {
 		c := list[i]
-		if c.Class != "" {
-			b.classes[c.Class] = &c
+		if c.Class == "" || c.Runs < 0 || invalidFloatLimit(c.Cost) || invalidFloatLimit(c.Peak) || invalidFloatLimit(c.CPUSeconds) {
+			continue
 		}
+		b.classes[c.Class] = &c
 	}
 	return b
 }
@@ -83,10 +84,13 @@ func (b *classBook) cost(class string) (float64, bool) {
 // observe records one measured run of a class and saves the history. span is
 // how long the run's measurements cover.
 func (b *classBook) observe(class string, cpuSeconds float64, span time.Duration, revoked bool) {
-	if class == "" || span <= 0 {
+	if class == "" || span <= 0 || invalidFloatLimit(cpuSeconds) {
 		return
 	}
 	avg := cpuSeconds / span.Seconds()
+	if invalidFloatLimit(avg) {
+		return
+	}
 	b.mu.Lock()
 	c, ok := b.classes[class]
 	if !ok {

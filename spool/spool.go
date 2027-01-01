@@ -278,8 +278,11 @@ func (s *Spool) scan() {
 // readEntry reads a spool file up to the spool's byte bound.
 func (s *Spool) readEntry(path string) ([]byte, error) {
 	s.mu.Lock()
-	limit := max(s.maxBytes, DefaultMaxBytes)
+	limit := s.maxBytes
 	s.mu.Unlock()
+	if limit <= 0 {
+		limit = DefaultMaxBytes
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err

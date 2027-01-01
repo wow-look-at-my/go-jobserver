@@ -143,9 +143,11 @@ function postLimits(body) {
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(body)
   }).then(function (res) {
-    return res.json().then(function (data) {
-      if (!res.ok || !data.ok) {
-        errEl.textContent = (data && data.error) || res.statusText;
+    return res.text().then(function (text) {
+      var data = null;
+      try { data = JSON.parse(text); } catch (e) {}
+      if (!res.ok || !data || !data.ok) {
+        errEl.textContent = (data && data.error) || text.trim() || res.statusText;
         return;
       }
       location.reload();
@@ -162,11 +164,27 @@ function edited(id) {
 }
 function applyLimits(ev) {
   ev.preventDefault();
+  var errEl = document.getElementById('lim-err');
+  errEl.textContent = '';
   var body = {};
   var jv = edited('lim-jobs');
   var bv = edited('lim-budget');
-  if (jv !== null) body.max_concurrent = parseInt(jv, 10);
-  if (bv !== null) body.budget = parseFloat(bv);
+  if (jv !== null) {
+    var n = Number(jv);
+    if (!Number.isInteger(n) || n < 0) {
+      errEl.textContent = 'jobs must be a non-negative integer';
+      return;
+    }
+    body.max_concurrent = n;
+  }
+  if (bv !== null) {
+    var b = Number(bv);
+    if (!Number.isFinite(b) || b < 0) {
+      errEl.textContent = 'budget must be a non-negative finite number';
+      return;
+    }
+    body.budget = b;
+  }
   if (jv === null && bv === null) return;
   postLimits(body);
 }

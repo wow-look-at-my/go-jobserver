@@ -4,6 +4,7 @@ package jobserver
 
 import (
 	"bytes"
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -116,6 +117,37 @@ func ParseCPUs(text string) []int {
 		out = append(out, c)
 	}
 	return validCPUs(out)
+}
+
+// ParseCPUsStrict reads a comma-separated CPU list like ParseCPUs. However,
+// ParseCPUsStrict returns an error if any token is not a non-negative integer
+// or a known keyword.
+func ParseCPUsStrict(text string) ([]int, error) {
+	trimmed := strings.TrimSpace(text)
+	switch trimmed {
+	case "", "last":
+		return nil, nil
+	case "all":
+		cpus := runtime.NumCPU()
+		out := make([]int, 0, cpus)
+		for c := 0; c < cpus; c++ {
+			out = append(out, c)
+		}
+		return out, nil
+	}
+	var out []int
+	for _, tok := range strings.Split(trimmed, ",") {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			return nil, fmt.Errorf("invalid CPU list %q: empty entry", text)
+		}
+		c, err := strconv.Atoi(tok)
+		if err != nil || c < 0 {
+			return nil, fmt.Errorf("invalid CPU %q in %q (use non-negative indices like \"0,1\", \"all\", or \"last\")", tok, text)
+		}
+		out = append(out, c)
+	}
+	return validCPUs(out), nil
 }
 
 // Mechanism names one control the daemon can apply to a running job's processes.
@@ -279,7 +311,7 @@ const defaultNice = 10
 // contradictions, so a stored policy is exactly what the daemon acts on.
 func (p JobPolicy) normalize() JobPolicy {
 	out := p
-	if out.Cost < 0 {
+	if invalidFloatLimit(out.Cost) {
 		out.Cost = 0
 	}
 	if out.Priority.Enabled && out.Priority.Nice == 0 {

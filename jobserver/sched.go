@@ -207,10 +207,13 @@ func (s *Scheduler) Close() {
 // ErrInvalidLimit is returned for an override below the smallest limit it may take.
 var ErrInvalidLimit = errors.New("jobserver: invalid limit")
 
-// clampGroups copies limits and raises a limit below one to one.
+// clampGroups copies limits, skips empty names, and raises a limit below one to one.
 func clampGroups(limits map[string]int) map[string]int {
 	next := make(map[string]int, len(limits))
 	for name, limit := range limits {
+		if name == "" {
+			continue
+		}
 		if limit < 1 {
 			limit = 1
 		}

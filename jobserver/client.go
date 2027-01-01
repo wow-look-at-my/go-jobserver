@@ -122,13 +122,21 @@ func (c *Client) Do(ctx context.Context, req Request) (Response, error) {
 		return Response{}, err
 	}
 	defer res.Body.Close()
-	out, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+	const maxClientResp = 32 << 20
+	out, err := io.ReadAll(io.LimitReader(res.Body, maxClientResp+1))
 	if err != nil {
 		return Response{}, err
 	}
+	if len(out) > maxClientResp {
+		return Response{}, fmt.Errorf("go-jobserver: response exceeds %d bytes", maxClientResp)
+	}
 	var resp Response
 	if err := json.Unmarshal(out, &resp); err != nil {
-		return Response{}, fmt.Errorf("go-jobserver: %s: %w", strings.TrimSpace(string(out)), err)
+		excerpt := strings.TrimSpace(string(out))
+		if len(excerpt) > 256 {
+			excerpt = excerpt[:256] + "..."
+		}
+		return Response{}, fmt.Errorf("go-jobserver: %s: %w", excerpt, err)
 	}
 	if !resp.OK && resp.Error == "" {
 		resp.Error = res.Status

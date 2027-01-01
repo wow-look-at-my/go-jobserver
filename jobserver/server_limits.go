@@ -70,13 +70,19 @@ func (s *Server) UpdateLimits(u LimitsUpdate) (SchedulerStatus, error) {
 	}
 	s.limitsMu.Lock()
 	defer s.limitsMu.Unlock()
+	var (
+		st  SchedulerStatus
+		err error
+	)
 	if !s.sharedSched {
 		next := s.sched.Overrides().apply(u)
 		if err := s.store.SetSchedulerLimits(next); err != nil {
 			return SchedulerStatus{}, err
 		}
+		st, err = s.sched.applyOverridesStatus(next)
+	} else {
+		st, err = s.sched.applyLimits(u)
 	}
-	st, err := s.sched.applyLimits(u)
 	if err != nil {
 		return SchedulerStatus{}, err
 	}

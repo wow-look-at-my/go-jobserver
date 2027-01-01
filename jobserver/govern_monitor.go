@@ -93,9 +93,13 @@ func (g *governor) planMonitorsLocked(mons []target, reading Reading, now time.T
 				if g.mayTryLocked(t.l, controlKey{m: MechFreeze, pid: c.PID}, now) {
 					plan = append(plan, action{t: t, kind: doRevert, m: MechFreeze, c: c})
 				}
+				continue
+			}
+			if !t.req.Policy.settings(c.Mechanism).Enabled && g.mayTryLocked(t.l, controlKey{m: c.Mechanism, pid: c.PID}, now) {
+				plan = append(plan, action{t: t, kind: doRevert, m: c.Mechanism, c: c})
 			}
 		}
-		if !frozen && rate > heaviestRate {
+		if !frozen && t.req.Policy.Freeze.Enabled && rate > heaviestRate {
 			heaviest, heaviestRate = &mons[i], rate
 		}
 	}

@@ -157,10 +157,18 @@ func (s *Store) closeLog(id string) error {
 }
 
 // LogWriter returns the append handle for a job's output file, creating it on
-// first use. Finish closes the handle, so a later call opens a new one.
+// first use.
 func (s *Store) LogWriter(id string) (*LogWriter, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.logWriterLocked(id)
+}
+
+// logWriterLocked returns or opens a job's append handle. Caller holds s.mu for writing.
+func (s *Store) logWriterLocked(id string) (*LogWriter, error) {
+	if s.closed {
+		return nil, errStoreClosed
+	}
 	id = CanonicalID(id)
 	if !validID(id) {
 		return nil, fmt.Errorf("%w: invalid job id %q", ErrBadState, id)

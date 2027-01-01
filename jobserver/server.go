@@ -385,19 +385,9 @@ func (s *Server) enqueue(spec Spec, meta *taskMeta) (*Job, bool, error) {
 	if s.isStopped() {
 		return nil, false, ErrStopped
 	}
-	if spec.Key != "" && !spec.Force {
-		for _, t := range s.store.liveIn(DefaultInboxName) {
-			if t.key != spec.Key {
-				continue
-			}
-			if j, ok := s.store.Job(t.id); ok {
-				return j, true, nil
-			}
-		}
-	}
-	j, err := s.store.create(&spec, meta)
-	if err != nil {
-		return nil, false, err
+	j, existing, err := s.store.createOrReuse(&spec, meta)
+	if err != nil || existing {
+		return j, existing, err
 	}
 	s.Wake()
 	return j, false, nil
@@ -417,8 +407,13 @@ func (s *Server) AddDep(id, dep string) (*Job, error) {
 	if err := s.store.AddDep(id, dep); err != nil {
 		return nil, err
 	}
+	j, err := mustJob(s.store, id)
+	if err != nil {
+		return nil, err
+	}
+	s.withdrawTask(j)
 	s.Wake()
-	return mustJob(s.store, id)
+	return j, nil
 }
 
 // SetDeps replaces a job's dependencies.
@@ -426,8 +421,13 @@ func (s *Server) SetDeps(id string, deps []string) (*Job, error) {
 	if err := s.store.SetDeps(id, deps); err != nil {
 		return nil, err
 	}
+	j, err := mustJob(s.store, id)
+	if err != nil {
+		return nil, err
+	}
+	s.withdrawTask(j)
 	s.Wake()
-	return mustJob(s.store, id)
+	return j, nil
 }
 
 // List returns the record of every task in creation order. It reads the ended tasks from the database.

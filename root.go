@@ -5,10 +5,13 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
 	"path/filepath"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/wow-look-at-my/go-jobserver/jobserver"
 )
 
@@ -20,6 +23,7 @@ func register(f func(*globals) *cobra.Command) { commands = append(commands, f) 
 
 // globals are the flags every command accepts.
 type globals struct {
+	flags    *pflag.FlagSet
 	dir      string
 	http     string
 	socket   string
@@ -46,18 +50,20 @@ func newRootCmd() *cobra.Command {
 
 "go-jobserver run" starts the daemon. The other commands talk to it over its
 file socket, or over its go-ipc service when the socket is off.`,
-		SilenceUsage:  true,
-		SilenceErrors: true,
+		SilenceUsage:      true,
+		SilenceErrors:     true,
+		PersistentPreRunE: func(*cobra.Command, []string) error { return g.validate() },
 	}
 	root.CompletionOptions.HiddenDefaultCmd = true
 	def := jobserver.DefaultConfig(jobserver.DefaultDir())
 	f := root.PersistentFlags()
+	g.flags = f
 	f.StringVar(&g.dir, "dir", def.Dir, "server directory")
 	f.StringVar(&g.http, "http", def.HTTPAddr, "dashboard address for the daemon")
 	f.StringVar(&g.socket, "socket", "", "file socket for the daemon (default DIR/go-jobserver.sock)")
 	f.StringVar(&g.spool, "spool", "", "spool directory to watch (default DIR/spool)")
 	f.BoolVar(&g.ipc, "ipc", true, "serve the go-ipc service")
-	f.IntVarP(&g.jobs, "jobs", "j", def.MaxConcurrent, "how many jobs may run at once")
+	f.IntVarP(&g.jobs, "jobs", "j", def.MaxConcurrent, "how many jobs may run at once (0 means unlimited)")
 	f.Float64Var(&g.budget, "budget", def.CPUBudget, "how many CPUs the running jobs may use together")
 	f.Float64Var(&g.cost, "cost", def.DefaultCost, "CPU cost assumed for a job that declares none")
 	f.DurationVar(&g.sample, "sample", def.SampleInterval, "how often CPU use is sampled")
@@ -70,6 +76,29 @@ file socket, or over its go-ipc service when the socket is off.`,
 		root.AddCommand(newCmd(g))
 	}
 	return root
+}
+
+func (g *globals) validate() error {
+	if g.flags == nil {
+		return nil
+	}
+	if g.flags.Changed("jobs") && g.jobs < 0 {
+		return fmt.Errorf("--jobs must not be negative: %d", g.jobs)
+	}
+	if g.flags.Changed("budget") && (math.IsNaN(g.budget) || math.IsInf(g.budget, 0) || g.budget < 0) {
+		return fmt.Errorf("--budget must be a finite non-negative number: %v", g.budget)
+	}
+	if g.flags.Changed("cost") && (math.IsNaN(g.cost) || math.IsInf(g.cost, 0) || g.cost < 0) {
+		return fmt.Errorf("--cost must be a finite non-negative number: %v", g.cost)
+	}
+	if g.flags.Changed("sample") && g.sample <= 0 {
+		return fmt.Errorf("--sample must be positive: %s", g.sample)
+	}
+	return nil
+}
+
+func (g *globals) changed(name string) bool {
+	return g.flags != nil && g.flags.Changed(name)
 }
 
 // config turns the flags into a server configuration.
@@ -91,16 +120,16 @@ func (g *globals) config() jobserver.Config {
 	if g.noSocket {
 		cfg.UnixSocket = ""
 	}
-	if g.jobs > 0 {
+	if g.changed("jobs") || g.jobs > 0 {
 		cfg.MaxConcurrent = g.jobs
 	}
-	if g.budget > 0 {
+	if g.changed("budget") || g.budget > 0 {
 		cfg.CPUBudget = g.budget
 	}
-	if g.cost > 0 {
+	if g.changed("cost") || g.cost > 0 {
 		cfg.DefaultCost = g.cost
 	}
-	if g.sample > 0 {
+	if g.changed("sample") || g.sample > 0 {
 		cfg.SampleInterval = g.sample
 	}
 	cfg.DisableCPU = g.noCPU

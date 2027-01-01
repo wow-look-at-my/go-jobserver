@@ -205,9 +205,9 @@ func (s *Server) handleInbox(ctx context.Context, req Request) (Response, bool) 
 		}
 		err = b.done(who, req.ID, req.Result, taskErr)
 	case OpInboxTake:
-		wait := min(time.Duration(req.WaitMS)*time.Millisecond, remoteTakeCap)
-		if req.WaitMS < 0 {
-			wait = remoteTakeCap
+		wait := remoteTakeCap
+		if req.WaitMS >= 0 && req.WaitMS < remoteTakeCap.Milliseconds() {
+			wait = time.Duration(req.WaitMS) * time.Millisecond
 		}
 		id, spec, ok, err := b.take(ctx, who, wait)
 		if err != nil {

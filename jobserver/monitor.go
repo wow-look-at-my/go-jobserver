@@ -362,7 +362,8 @@ func (e *MonitorEnv) stream(ctx context.Context, k *MonitorKind, data map[string
 	if err != nil {
 		return checkResult{err: err}
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	parent := ctx
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	var stderr capped
 	stderr.max = maxCheckOutput
@@ -399,11 +400,15 @@ func (e *MonitorEnv) stream(ctx context.Context, k *MonitorKind, data map[string
 			report(*st)
 		}
 	}
-	err = cmd.Wait()
-	if ctx.Err() != nil {
-		return checkResult{err: ctx.Err()}
+	scanErr := sc.Err()
+	if scanErr != nil {
+		cancel()
 	}
-	if scanErr := sc.Err(); scanErr != nil {
+	err = cmd.Wait()
+	if parent.Err() != nil {
+		return checkResult{err: parent.Err()}
+	}
+	if scanErr != nil {
 		return checkResult{err: fmt.Errorf("read %s: %w", argv[0], scanErr)}
 	}
 	return checkResult{err: fmt.Errorf("%s exited (%v) before a line held; it restarts in %s: %s", argv[0], err, k.Every, clipN(strings.TrimSpace(stderr.String()), 200))}

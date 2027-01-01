@@ -251,6 +251,9 @@ func (s *Store) liveJob(id string) (*Job, error) {
 
 // noteDetail applies a detail change and records it. Caller holds s.mu for writing.
 func (s *Store) noteDetail(j *Job, d detailRec) error {
+	if s.closed || s.db == nil {
+		return errStoreClosed
+	}
 	d.merge(j)
 	return s.save(j, &d)
 }

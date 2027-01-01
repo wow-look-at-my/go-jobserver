@@ -200,12 +200,16 @@ func (s *Server) runOnce(ctx context.Context, j *Job, h *runHandle, started func
 		return
 	}
 	parent := ctx
+	var stop context.CancelFunc
 	if j.Timeout > 0 {
-		var stop context.CancelFunc
 		ctx, stop = context.WithTimeout(ctx, j.Timeout)
-		defer stop()
 	}
 	code, runErr := s.runner.Run(ctx, j, w, started)
+	timedOut := parent.Err() == nil && ctx.Err() != nil
+	canceled := ctx.Err() != nil
+	if stop != nil {
+		stop()
+	}
 	if err := w.Sync(); err != nil {
 		s.cfg.Logf("go-jobserver: sync log %s: %v", j.ID, err)
 	}
@@ -215,12 +219,15 @@ func (s *Server) runOnce(ctx context.Context, j *Job, h *runHandle, started func
 	s.mu.Lock()
 	revoked := h.revoked
 	s.mu.Unlock()
+	if revoked == "" {
+		revoked = h.lease.RevokeReason()
+	}
 	switch {
 	case revoked != "":
 		s.finish(j.ID, StateFailed, -1, "revoked by the scheduler: "+revoked, nil, n)
-	case parent.Err() == nil && ctx.Err() != nil:
+	case timedOut:
 		s.finish(j.ID, StateFailed, -1, msgTimedOut, nil, n)
-	case ctx.Err() != nil:
+	case canceled:
 		s.finish(j.ID, StateCancelled, -1, "interrupted", nil, n)
 	case runErr != nil:
 		s.finish(j.ID, StateFailed, -1, runErr.Error(), nil, n)

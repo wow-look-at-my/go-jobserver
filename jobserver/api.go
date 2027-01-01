@@ -73,15 +73,16 @@ const (
 
 // Response is the answer to one API call.
 type Response struct {
-	OK       bool      `json:"ok"`
-	Error    string    `json:"error,omitempty"`
-	Code     ErrorCode `json:"code,omitempty"`
-	Job      *Job      `json:"job,omitempty"`
-	Jobs     []*Job    `json:"jobs,omitempty"`
-	Stats    *Stats    `json:"stats,omitempty"`
-	Output   string    `json:"output,omitempty"`
-	Existing bool      `json:"existing,omitempty"`
-	Count    int       `json:"count,omitempty"`
+	OK          bool      `json:"ok"`
+	Error       string    `json:"error,omitempty"`
+	Code        ErrorCode `json:"code,omitempty"`
+	Job         *Job      `json:"job,omitempty"`
+	Jobs        []*Job    `json:"jobs,omitempty"`
+	Stats       *Stats    `json:"stats,omitempty"`
+	Output      string    `json:"output,omitempty"`
+	OutputBytes int       `json:"output_bytes,omitempty"`
+	Existing    bool      `json:"existing,omitempty"`
+	Count       int       `json:"count,omitempty"`
 	// Summary is the line that says what runs, what watches and what the waiting tasks wait on.
 	Summary   string            `json:"summary,omitempty"`
 	Waits     []Wait            `json:"waits,omitempty"`
@@ -119,10 +120,9 @@ func codeFor(err error) ErrorCode {
 		return CodeAllOpen
 	case errors.Is(err, ErrDuplicate), errors.Is(err, ErrCycle), errors.Is(err, ErrMissingDep),
 		errors.Is(err, ErrBadState), errors.Is(err, ErrNoCommand), errors.Is(err, ErrBadInbox), errors.Is(err, ErrInboxExists),
-		errors.Is(err, ErrUnknownMonitorKind), errors.Is(err, ErrBadMonitorArgs),
+		errors.Is(err, ErrUnknownMonitorKind), errors.Is(err, ErrBadMonitorArgs), errors.Is(err, ErrInvalidLimit),
 		errors.Is(err, ErrUnknownPriorityKey), errors.Is(err, ErrBadPriorityValue),
-		errors.Is(err, priority.ErrUnknownKey), errors.Is(err, priority.ErrBadKey),
-		errors.Is(err, ErrInvalidLimit):
+		errors.Is(err, priority.ErrUnknownKey), errors.Is(err, priority.ErrBadKey):
 		return CodeBadRequest
 	default:
 		return CodeInternal
@@ -187,7 +187,7 @@ func (s *Server) HandleContext(ctx context.Context, req Request) Response {
 		if err != nil {
 			return Failure(err)
 		}
-		return Response{OK: true, Output: string(out)}
+		return Response{OK: true, Output: string(out), OutputBytes: len(out)}
 
 	case OpPause:
 		if err := s.Pause(); err != nil {

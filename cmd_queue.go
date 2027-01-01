@@ -57,8 +57,12 @@ Flags stop at the first argument that is not a flag, so "queue sh -c x" works.`,
 			if shell {
 				argv = []string{"sh", "-c", strings.Join(argv, " ")}
 			}
+			policy, err := pol.policy()
+			if err != nil {
+				return err
+			}
 			spec.Command = argv
-			spec.Policy = pol.policy()
+			spec.Policy = policy
 			return queue(g, spec, wait)
 		},
 	}

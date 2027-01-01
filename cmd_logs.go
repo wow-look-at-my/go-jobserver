@@ -35,11 +35,17 @@ func newLogsCmd(g *globals) *cobra.Command {
 				if !resp.OK {
 					return errors.New(resp.Error)
 				}
+				step := resp.OutputBytes
+				if step == 0 {
+					step = len(resp.Output)
+				}
 				if resp.Output != "" {
 					fmt.Print(resp.Output)
-					offset += int64(len(resp.Output))
 				}
-				if len(resp.Output) >= chunkSize {
+				if step > 0 {
+					offset += int64(step)
+				}
+				if step >= chunkSize {
 					continue
 				}
 				if !follow {
@@ -52,7 +58,7 @@ func newLogsCmd(g *globals) *cobra.Command {
 				if !j.OK {
 					return errors.New(j.Error)
 				}
-				if j.Job != nil && j.Job.State.Terminal() && resp.Output == "" {
+				if j.Job != nil && j.Job.State.Terminal() && step == 0 {
 					return nil
 				}
 				select {

@@ -231,12 +231,17 @@ func (s *Store) recoverLogs(open []*Job) error {
 	return nil
 }
 
+var errStoreClosed = errors.New("jobserver: store is closed")
+
 // save records a change of j: the change count, the index, the database row, the cache and what memory keeps.
 // d is the detail change the row does not hold, or nil. Caller holds s.mu for writing.
 func (s *Store) save(j *Job, d *detailRec) error {
-	s.seq++
-	j.Seq = s.seq
-	s.idx.put(j)
+	if s.closed || s.db == nil {
+		return errStoreClosed
+	}
+	prevSeq := j.Seq
+	nextSeq := s.seq + 1
+	j.Seq = nextSeq
 	err := s.inTx(func(tx *sql.Tx) error {
 		if err := updateTask(tx, j); err != nil {
 			return err
@@ -246,15 +251,22 @@ func (s *Store) save(j *Job, d *detailRec) error {
 		}
 		return remember(tx, j)
 	})
-	if rerr := s.retain(j); err == nil {
-		err = rerr
+	if err != nil {
+		j.Seq = prevSeq
+		return err
 	}
+	s.seq = nextSeq
+	s.idx.put(j)
+	err = s.retain(j)
 	s.bump()
 	return err
 }
 
-// rec returns the record of a task, or ErrNotFound. Caller holds s.mu.
+// rec returns the record of a task for mutation, or ErrNotFound. Caller holds s.mu.
 func (s *Store) rec(id string) (*Job, error) {
+	if s.closed || s.db == nil {
+		return nil, errStoreClosed
+	}
 	id = CanonicalID(id)
 	j, err := s.lookup(id)
 	if err != nil {
@@ -301,16 +313,22 @@ func (s *Store) Paused() bool {
 func (s *Store) SetPaused(paused bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return errStoreClosed
+	}
 	if s.paused == paused {
 		return nil
 	}
-	s.paused = paused
 	err := s.inTx(func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT OR REPLACE INTO meta (key, value) VALUES ('paused', ?)`, strconv.FormatBool(paused))
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	s.paused = paused
 	s.bump()
-	return err
+	return nil
 }
 
 // Create adds a job. An empty Spec.ID gets a generated one, and the returned job is the stored record.
@@ -320,8 +338,13 @@ func (s *Store) Create(spec *Spec) (*Job, error) { return s.create(spec, nil) }
 func (s *Store) create(spec *Spec, meta *taskMeta) (*Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.db == nil {
-		return nil, errors.New("jobserver: store is closed")
+	return s.createLocked(spec, meta)
+}
+
+// createLocked adds a job while s.mu is held for writing.
+func (s *Store) createLocked(spec *Spec, meta *taskMeta) (*Job, error) {
+	if s.closed || s.db == nil {
+		return nil, errStoreClosed
 	}
 	if len(spec.Command) == 0 && (meta == nil || meta.Inbox == "") {
 		return nil, ErrNoCommand
@@ -379,11 +402,12 @@ func (s *Store) create(spec *Spec, meta *taskMeta) (*Job, error) {
 		meta.applyTo(j)
 	}
 	j.Monitor = monitorOf(j)
-	s.seq++
-	j.Seq = s.seq
+	nextSeq := s.seq + 1
+	j.Seq = nextSeq
 	if err := s.inTx(func(tx *sql.Tx) error { return insertTask(tx, j) }); err != nil {
 		return nil, err
 	}
+	s.seq = nextSeq
 	s.idx.put(j)
 	err := s.retain(j)
 	s.bump()

@@ -107,7 +107,7 @@ func (s *Store) QueueWait(id string, q QueueState) error {
 	var changed []TaskWait
 	if i >= 0 {
 		w := j.Waits[i]
-		if q.Kind != "" && w.Kind == q.Kind && w.Key == q.Key {
+		if q.Kind != "" && w.Kind == clip(q.Kind) && w.Key == clip(q.Key) {
 			if w.Reason == clip(q.Reason) {
 				return nil
 			}
@@ -141,13 +141,14 @@ func (s *Store) QueueWait(id string, q QueueState) error {
 
 // AppendLog writes one line to a task's log.
 func (s *Store) AppendLog(id, line string) error {
-	s.mu.RLock()
+	s.mu.Lock()
 	j, err := s.liveJob(id)
-	s.mu.RUnlock()
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
-	w, err := s.LogWriter(j.ID)
+	w, err := s.logWriterLocked(j.ID)
+	s.mu.Unlock()
 	if err != nil {
 		return err
 	}

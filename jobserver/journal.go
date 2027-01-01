@@ -180,18 +180,24 @@ func decodeRecord(payload []byte) (record, error) {
 		r.finished = d.i64()
 		r.errMsg = d.str()
 		r.logBytes = d.i64()
-		n := int(d.uvarint())
-		if n < 0 {
-			return record{}, errors.New("jobserver: negative artifact count")
+		n := d.uvarint()
+		if d.err != nil {
+			return record{}, d.err
+		}
+		if n > uint64(len(d.b)/3) {
+			return record{}, errors.New("jobserver: artifact count runs past the record")
 		}
 		if n > 0 {
-			r.artifacts = make([]Artifact, 0, n)
+			r.artifacts = make([]Artifact, 0, int(n))
 		}
-		for i := 0; i < n; i++ {
+		for i := uint64(0); i < n; i++ {
 			var a Artifact
 			a.Path = d.str()
 			a.Size = d.i64()
 			a.SHA256 = d.str()
+			if d.err != nil {
+				return record{}, d.err
+			}
 			r.artifacts = append(r.artifacts, a)
 		}
 	case recIdentity:

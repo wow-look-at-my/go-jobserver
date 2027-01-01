@@ -66,6 +66,9 @@ func (s *Scheduler) TryAcquire(req LeaseRequest) (*Lease, bool, error) {
 	if s.closed {
 		return nil, false, ErrSchedulerClosed
 	}
+	if req.Monitor {
+		req.Policy, req.Group, req.Limits = s.monitorPolicy(), "", Limits{}
+	}
 	if req.Group != "" {
 		if _, ok := s.groups[req.Group]; !ok {
 			return nil, false, fmt.Errorf("%w: %q", ErrUnknownGroup, req.Group)
@@ -78,10 +81,8 @@ func (s *Scheduler) TryAcquire(req LeaseRequest) (*Lease, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	if req.Monitor {
-		req.Policy, req.Group, req.Limits = s.monitorPolicy(), "", Limits{}
-	}
-	cost, _ := s.priceLocked(req)
+	req.Policy = req.Policy.normalize().clone()
+	cost, byDefault := s.priceLocked(req)
 	if _, ok := s.fitLocked(s.planStateLocked(), req, cost); !ok {
 		return nil, false, nil
 	}
@@ -89,7 +90,7 @@ func (s *Scheduler) TryAcquire(req LeaseRequest) (*Lease, bool, error) {
 	s.seq++
 	l := newLease(s, req, s.seq, now.UTC(), nil)
 	l.order = leaseOrder{keys: s.priority.keys, prio: p}
-	l.cost = cost
+	l.cost, l.byDefault = cost, byDefault
 	l.started = now
 	s.holding = append(s.holding, l)
 	s.admitBatch(l.req.Batch, now)
@@ -122,6 +123,10 @@ func (s *Scheduler) enqueue(req LeaseRequest, order *leaseOrder, onQueue func(Qu
 	if s.closed {
 		return nil, ErrSchedulerClosed
 	}
+	if req.Monitor {
+		// A monitor runs under the monitor policy and counts against nothing, whatever it asked for.
+		req.Policy, req.Group, req.Limits = s.monitorPolicy(), "", Limits{}
+	}
 	if req.Group != "" {
 		if _, ok := s.groups[req.Group]; !ok {
 			return nil, fmt.Errorf("%w: %q", ErrUnknownGroup, req.Group)
@@ -137,14 +142,10 @@ func (s *Scheduler) enqueue(req LeaseRequest, order *leaseOrder, onQueue func(Qu
 		}
 		order = &leaseOrder{keys: s.priority.keys, prio: p}
 	}
-	if req.Monitor {
-		// A monitor runs under the monitor policy and counts against nothing, whatever it asked for.
-		req.Policy, req.Group, req.Limits = s.monitorPolicy(), "", Limits{}
-	}
 	s.seq++
 	l := newLease(s, req, s.seq, s.now().UTC(), onQueue)
 	l.order = *order
-	l.cost, l.byDefault = s.priceLocked(req)
+	l.cost, l.byDefault = s.priceLocked(l.req)
 	s.waiting = append(s.waiting, l)
 	s.planLocked()
 	return l, nil
@@ -199,6 +200,9 @@ func (s *Scheduler) holders() []*Lease {
 // SetPolicy replaces the policy of a live lease, so the governor applies the
 // new one from its next sample. It reports whether the lease was found.
 func (s *Scheduler) SetPolicy(id string, policy JobPolicy) bool {
+	if id == "" {
+		return false
+	}
 	policy = policy.normalize()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -209,9 +213,10 @@ func (s *Scheduler) SetPolicy(id string, policy JobPolicy) bool {
 			}
 			l.mu.Lock()
 			l.req.Policy = policy.clone()
-			next, _ := s.priceLocked(l.req)
+			next, byDefault := s.priceLocked(l.req)
 			changed := next != l.cost
 			l.cost = next
+			l.byDefault = byDefault
 			l.mu.Unlock()
 			if changed {
 				s.planLocked()
