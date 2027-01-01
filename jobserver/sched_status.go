@@ -62,8 +62,19 @@ type SchedulerStatus struct {
 	// MaxConcurrentDeclared is the count cap the config or SetMaxConcurrent gave.
 	MaxConcurrentDeclared int `json:"max_concurrent_declared"`
 	// MaxConcurrentOverride is the operator's count cap. It is nil when none is set.
-	MaxConcurrentOverride *int    `json:"max_concurrent_override,omitempty"`
-	Budget                float64 `json:"budget"`
+	MaxConcurrentOverride *int `json:"max_concurrent_override,omitempty"`
+	// Budget is the effective CPU budget that admission and the governor use.
+	Budget float64 `json:"budget"`
+	// BudgetDeclared is the CPU budget the config or SetCPUBudget gave. Zero means one per CPU.
+	BudgetDeclared float64 `json:"budget_declared"`
+	// BudgetOverride is the operator's CPU budget. It is nil when none is set. Zero means one per CPU.
+	BudgetOverride *float64 `json:"budget_override,omitempty"`
+	// DefaultCost is the effective default CPU cost for leases with no declared cost and no class history.
+	DefaultCost float64 `json:"default_cost"`
+	// DefaultCostDeclared is the default CPU cost the config or SetDefaultCost gave.
+	DefaultCostDeclared float64 `json:"default_cost_declared"`
+	// DefaultCostOverride is the operator's default CPU cost. It is nil when none is set.
+	DefaultCostOverride *float64 `json:"default_cost_override,omitempty"`
 	// Running is how many counted leases hold a slot.
 	Running int `json:"running"`
 	// Reserved is the CPUs the counted holders were admitted at, together.
@@ -84,13 +95,33 @@ type SchedulerStatus struct {
 func (s *Scheduler) Status() SchedulerStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.statusLocked()
+}
+
+func (s *Scheduler) statusLocked() SchedulerStatus {
 	now := s.now()
-	st := SchedulerStatus{MaxConcurrent: s.capLocked(), MaxConcurrentDeclared: s.maxRuns, Budget: s.budgetLocked(),
-		Holding: make([]LeaseInfo, 0, len(s.holding)), Waiting: make([]LeaseInfo, 0, len(s.waiting)), Monitors: []LeaseInfo{},
-		Groups: []GroupInfo{}, Batches: []BatchInfo{},
-		PriorityKeys: s.PriorityKeys()}
+	st := SchedulerStatus{
+		MaxConcurrent:         s.capLocked(),
+		MaxConcurrentDeclared: s.maxRuns,
+		Budget:                s.budgetLocked(),
+		BudgetDeclared:        s.budget,
+		DefaultCost:           s.defaultCostLocked(),
+		DefaultCostDeclared:   s.defaultCost,
+		Holding:               make([]LeaseInfo, 0, len(s.holding)),
+		Waiting:               make([]LeaseInfo, 0, len(s.waiting)),
+		Monitors:              []LeaseInfo{},
+		Groups:                []GroupInfo{},
+		Batches:               []BatchInfo{},
+		PriorityKeys:          s.PriorityKeys(),
+	}
 	if s.capOverridden {
 		st.MaxConcurrentOverride = new(s.capOverride)
+	}
+	if s.budgetOverridden {
+		st.BudgetOverride = new(s.budgetOverride)
+	}
+	if s.costOverridden {
+		st.DefaultCostOverride = new(s.costOverride)
 	}
 	groups := map[string]*GroupInfo{}
 	for name, declared := range s.groups {

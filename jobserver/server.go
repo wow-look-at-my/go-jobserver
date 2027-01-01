@@ -118,6 +118,8 @@ type Server struct {
 	errs map[string]error
 	// watchMu makes the dedup check and the add of Watch one step.
 	watchMu sync.Mutex
+	// limitsMu serializes runtime limit updates and their persistence.
+	limitsMu sync.Mutex
 	// every holds the schedules that add tasks on an interval.
 	every *scheduleSet
 }
@@ -194,6 +196,15 @@ func New(cfg Config) (*Server, error) {
 			MonitorPolicy:  cfg.MonitorPolicy,
 			MonitorBudget:  cfg.MonitorBudget,
 		})
+	}
+	if !s.sharedSched {
+		if ov := s.store.SchedulerLimits(); !ov.Empty() {
+			if err := s.sched.ApplyOverrides(ov); err != nil {
+				s.sched.Close()
+				st.Close()
+				return nil, err
+			}
+		}
 	}
 	s.gov = s.sched.gov
 	s.defCore = newInboxCore(s, DefaultInboxName, defaultKeys, 0, nil)

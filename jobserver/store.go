@@ -41,6 +41,7 @@ type Store struct {
 	weakMu sync.Mutex
 	weak   map[string]weak.Pointer[Job]
 	paused bool
+	limits SchedulerOverrides
 	logs   map[string]*LogWriter
 	closed bool
 	// watch is closed and replaced on every change.
@@ -127,6 +128,9 @@ func (s *Store) load() error {
 		return err
 	}
 	s.paused = paused == "true"
+	if err := s.loadLimitsLocked(); err != nil {
+		return err
+	}
 	var seq sql.NullInt64
 	if err := s.db.QueryRow(`SELECT MAX(seq) FROM tasks`).Scan(&seq); err != nil {
 		return err

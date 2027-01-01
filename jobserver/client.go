@@ -164,6 +164,16 @@ func (c *Client) Logs(ctx context.Context, id string, offset int64, max int) (Re
 	return c.Do(ctx, Request{Op: OpLogs, ID: id, Offset: offset, Max: max})
 }
 
+// Limits returns the scheduler's current limits and status.
+func (c *Client) Limits(ctx context.Context) (Response, error) {
+	return c.Do(ctx, Request{Op: OpLimits})
+}
+
+// UpdateLimits updates the scheduler's runtime limit overrides and returns the updated status.
+func (c *Client) UpdateLimits(ctx context.Context, u LimitsUpdate) (Response, error) {
+	return c.Do(ctx, Request{Op: OpLimits, Limits: &u})
+}
+
 // Wait polls a job until it reaches a terminal state and returns it.
 func (c *Client) Wait(ctx context.Context, id string, interval time.Duration) (*Job, error) {
 	if interval <= 0 {

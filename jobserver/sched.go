@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -105,9 +105,16 @@ type Scheduler struct {
 	maxRuns       int
 	capOverride   int
 	capOverridden bool
-	budget        float64
-	batches       map[string]*batchState
-	now           func() time.Time
+	// budget is the declared CPU budget. budgetOverride replaces it while budgetOverridden is set.
+	budget           float64
+	budgetOverride   float64
+	budgetOverridden bool
+	// defaultCost is the declared default CPU cost. costOverride replaces it while costOverridden is set.
+	defaultCost    float64
+	costOverride   float64
+	costOverridden bool
+	batches        map[string]*batchState
+	now            func() time.Time
 	// host is the host's load over the last samples.
 	host hostLoad
 	// occupancy is the history of how full the host and the scheduler were.
@@ -128,7 +135,10 @@ func NewScheduler(cfg SchedulerConfig) *Scheduler {
 	if cfg.MaxConcurrent < 0 {
 		cfg.MaxConcurrent = 0
 	}
-	if cfg.DefaultCost < 0 {
+	if cfg.CPUBudget < 0 || math.IsNaN(cfg.CPUBudget) || math.IsInf(cfg.CPUBudget, 0) {
+		cfg.CPUBudget = 0
+	}
+	if cfg.DefaultCost < 0 || math.IsNaN(cfg.DefaultCost) || math.IsInf(cfg.DefaultCost, 0) {
 		cfg.DefaultCost = 0
 	}
 	if cfg.SampleInterval <= 0 {
@@ -157,6 +167,7 @@ func NewScheduler(cfg SchedulerConfig) *Scheduler {
 		groupOverrides: map[string]int{},
 		maxRuns:        cfg.MaxConcurrent,
 		budget:         cfg.CPUBudget,
+		defaultCost:    cfg.DefaultCost,
 		batches:        map[string]*batchState{},
 		now:            time.Now,
 		quit:           make(chan struct{}),
@@ -195,60 +206,8 @@ func (s *Scheduler) Close() {
 	})
 }
 
-// Budget is how many CPUs the running jobs may use together.
-func (s *Scheduler) Budget() float64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.budgetLocked()
-}
-
-func (s *Scheduler) budgetLocked() float64 {
-	if s.budget > 0 {
-		return s.budget
-	}
-	return float64(runtime.NumCPU())
-}
-
-// SetCPUBudget moves the CPU budget. Zero means one per CPU. Queued leases
-// are planned again at once.
-func (s *Scheduler) SetCPUBudget(cpus float64) {
-	if cpus < 0 {
-		cpus = 0
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.budget = cpus
-	s.planLocked()
-}
-
 // ErrInvalidLimit is returned for an override below the smallest limit it may take.
 var ErrInvalidLimit = errors.New("jobserver: invalid limit")
-
-// MaxConcurrent is the effective count cap: the override when one is set, else the declared value. Zero means no cap.
-func (s *Scheduler) MaxConcurrent() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.capLocked()
-}
-
-// capLocked is the effective count cap. Caller holds s.mu.
-func (s *Scheduler) capLocked() int {
-	if s.capOverridden {
-		return s.capOverride
-	}
-	return s.maxRuns
-}
-
-// SetMaxConcurrent moves the declared count cap. Zero means no cap. An override stays in effect over it.
-func (s *Scheduler) SetMaxConcurrent(n int) {
-	if n < 0 {
-		n = 0
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.maxRuns = n
-	s.planLocked()
-}
 
 // clampGroups copies limits and raises a limit below one to one.
 func clampGroups(limits map[string]int) map[string]int {
@@ -401,15 +360,15 @@ func (s *Scheduler) enqueue(req LeaseRequest, order *leaseOrder, onQueue func(Qu
 	s.seq++
 	l := newLease(s, req, s.seq, s.now().UTC(), onQueue)
 	l.order = *order
-	l.cost = s.costOf(req)
+	l.cost = s.costOfLocked(req)
 	s.waiting = append(s.waiting, l)
 	s.planLocked()
 	return l, nil
 }
 
-// costOf is what a lease is expected to use. What it declared, then what its
-// class measured, then what each fallback class measured, then the default.
-func (s *Scheduler) costOf(req LeaseRequest) float64 {
+// costOfLocked is what a lease is expected to use. What it declared, then what its
+// class measured, then what each fallback class measured, then the default. Caller holds s.mu.
+func (s *Scheduler) costOfLocked(req LeaseRequest) float64 {
 	if req.Policy.Cost > 0 {
 		return req.Policy.Cost
 	}
@@ -418,7 +377,14 @@ func (s *Scheduler) costOf(req LeaseRequest) float64 {
 			return c
 		}
 	}
-	return s.cfg.DefaultCost
+	return s.defaultCostLocked()
+}
+
+// costOf is what a lease is expected to use, acquiring s.mu.
+func (s *Scheduler) costOf(req LeaseRequest) float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.costOfLocked(req)
 }
 
 // classes is the lease's class, then its fallbacks.
