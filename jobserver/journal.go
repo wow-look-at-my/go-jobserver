@@ -78,7 +78,6 @@ type record struct {
 	// recCPU
 	cpuSeconds float64
 
-	// recTask, recResult, recDetail, recCache: JSON
 	blob string
 }
 
