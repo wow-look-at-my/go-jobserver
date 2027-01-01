@@ -248,6 +248,26 @@ type CommandResult struct {
 	CacheOf string `json:"cache_of,omitempty"`
 }
 
+// decodeCommand reads a command field encoded as either a JSON string array or a single command line string.
+func decodeCommand(raw json.RawMessage) ([]string, error) {
+	text := bytes.TrimSpace(raw)
+	if len(text) == 0 || bytes.Equal(text, []byte("null")) {
+		return nil, nil
+	}
+	if text[0] == '"' {
+		var line string
+		if err := json.Unmarshal(text, &line); err != nil {
+			return nil, err
+		}
+		return splitCommand(line), nil
+	}
+	var argv []string
+	if err := json.Unmarshal(text, &argv); err != nil {
+		return nil, err
+	}
+	return argv, nil
+}
+
 // UnmarshalJSON reads a spec object, an argv array, or a string that holds a command line.
 func (c *CommandSpec) UnmarshalJSON(b []byte) error {
 	text := bytes.TrimSpace(b)
@@ -267,7 +287,20 @@ func (c *CommandSpec) UnmarshalJSON(b []byte) error {
 		return c.UnmarshalText([]byte(line))
 	}
 	type plain CommandSpec
-	return json.Unmarshal(b, (*plain)(c))
+	var raw struct {
+		plain
+		Command json.RawMessage `json:"command"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	argv, err := decodeCommand(raw.Command)
+	if err != nil {
+		return err
+	}
+	*c = CommandSpec(raw.plain)
+	c.Command = argv
+	return nil
 }
 
 // UnmarshalText reads a command line. Whitespace separates the words.

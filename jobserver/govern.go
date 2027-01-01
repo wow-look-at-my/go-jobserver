@@ -150,6 +150,7 @@ func (g *governor) tick() {
 	rates := g.measure(targets, reading, now)
 
 	g.mu.Lock()
+	g.pruneDeadPIDsLocked(reading)
 	live := g.recordSampleLocked(targets, rates, reading, now)
 	errLine, okLine := g.watchHostLoadLocked(reading, now)
 	jobs, mons := splitMonitors(live)

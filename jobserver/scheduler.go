@@ -48,23 +48,36 @@ func Ready(jobs []*Job) []string {
 func Dead(jobs []*Job) map[string]bool {
 	byID := Index(jobs)
 	dead := make(map[string]bool, len(jobs))
+	dependents := make(map[string][]*Job, len(jobs))
+	var queue []string
 	for _, j := range jobs {
-		if j.State.Terminal() && !j.State.succeeded() {
-			dead[j.ID] = true
+		if j.State.Terminal() {
+			if !j.State.succeeded() {
+				dead[j.ID] = true
+				queue = append(queue, j.ID)
+			}
+			continue
+		}
+		for _, d := range j.Deps {
+			dependents[d] = append(dependents[d], j)
+			if j.Trigger == triggerFail && !dead[j.ID] {
+				if dep := byID[d]; dep != nil && dep.State.succeeded() {
+					dead[j.ID] = true
+					queue = append(queue, j.ID)
+				}
+			}
 		}
 	}
-	for changed := true; changed; {
-		changed = false
-		for _, j := range jobs {
-			if j.State.Terminal() || dead[j.ID] {
+	for head := 0; head < len(queue); head++ {
+		cur := queue[head]
+		dep := byID[cur]
+		for _, child := range dependents[cur] {
+			if child.State.Terminal() || dead[child.ID] {
 				continue
 			}
-			for _, d := range j.Deps {
-				if neverFires(j.Trigger, byID[d], dead[d]) {
-					dead[j.ID] = true
-					changed = true
-					break
-				}
+			if neverFires(child.Trigger, dep, true) {
+				dead[child.ID] = true
+				queue = append(queue, child.ID)
 			}
 		}
 	}

@@ -53,7 +53,7 @@ func ntAffinityRead(pid int) string {
 
 // ntAffinityWrite asks for a process's CPU set to become mask.
 func ntAffinityWrite(pid int, mask uint64) string {
-	return fmt.Sprintf("(Get-Process -Id %d -ErrorAction Stop).ProcessorAffinity = [IntPtr]%d", pid, mask)
+	return fmt.Sprintf("(Get-Process -Id %d -ErrorAction Stop).ProcessorAffinity = [IntPtr]%d", pid, int64(mask))
 }
 
 // ntPriorityRead asks for a process's priority class by name.
@@ -75,6 +75,23 @@ func cpuMask(cpus []int) uint64 {
 		}
 	}
 	return mask
+}
+
+// cpusFromMask unpacks a Windows affinity mask into CPU indices.
+func cpusFromMask(mask uint64) []int {
+	var cpus []int
+	for i := range 64 {
+		if mask&(1<<uint(i)) != 0 {
+			cpus = append(cpus, i)
+		}
+	}
+	return cpus
+}
+
+// ntProcessGone reports whether PowerShell said the target PID no longer exists.
+func ntProcessGone(said string) bool {
+	lower := strings.ToLower(said)
+	return strings.Contains(lower, "cannot find a process") || strings.Contains(lower, "has exited")
 }
 
 // ntClassName maps a nice value onto the name of a priority class, the same
@@ -116,12 +133,12 @@ func ntNiceForClassName(name string) (int, bool) {
 }
 
 // windowsAffinity pins a process to a CPU set through the host's shell,
-// remembering the set it was on.
+// remembering the CPU set it was on.
 func windowsAffinity(pid int, cpus []int) controlResult {
 	var prior []int
 	if said, err := runHostTool(ntShell, ntShellArgs(ntAffinityRead(pid))...); err == nil {
-		if was, convErr := strconv.Atoi(said); convErr == nil && was > 0 {
-			prior = []int{was}
+		if was, convErr := strconv.ParseInt(said, 10, 64); convErr == nil && was != 0 {
+			prior = cpusFromMask(uint64(was))
 		}
 	}
 	said, err := runHostTool(ntShell, ntShellArgs(ntAffinityWrite(pid, cpuMask(cpus)))...)
@@ -132,7 +149,7 @@ func windowsAffinity(pid int, cpus []int) controlResult {
 		outcome:  OutcomeApplied,
 		detail:   "cpus " + joinInts(cpus) + " through " + ntShell,
 		prior:    prior,
-		hadPrior: prior != nil,
+		hadPrior: len(prior) > 0,
 	}
 }
 
@@ -162,11 +179,15 @@ func windowsAffinityRevert(c Control) controlResult {
 	if !c.HadPrior || len(c.Prior) == 0 {
 		return appliedResult(OutcomeRefused, "this host would not say which CPUs the process was on")
 	}
-	said, err := runHostTool(ntShell, ntShellArgs(ntAffinityWrite(c.PID, uint64(c.Prior[0])))...)
+	mask := cpuMask(c.Prior)
+	said, err := runHostTool(ntShell, ntShellArgs(ntAffinityWrite(c.PID, mask))...)
 	if err != nil {
+		if ntProcessGone(said) {
+			return appliedResult(OutcomeReverted, "the process is gone")
+		}
 		return controlResult{outcome: shellOutcome(err), detail: said}
 	}
-	return appliedResult(OutcomeReverted, strconv.Itoa(c.Prior[0])+" back through "+ntShell)
+	return appliedResult(OutcomeReverted, "cpus "+joinInts(c.Prior)+" back through "+ntShell)
 }
 
 // windowsPriorityRevert puts back the priority class the process was in.
@@ -176,6 +197,9 @@ func windowsPriorityRevert(c Control) controlResult {
 	}
 	said, err := runHostTool(ntShell, ntShellArgs(ntPriorityWrite(c.PID, ntClassName(c.Prior[0])))...)
 	if err != nil {
+		if ntProcessGone(said) {
+			return appliedResult(OutcomeReverted, "the process is gone")
+		}
 		return controlResult{outcome: shellOutcome(err), detail: said}
 	}
 	return appliedResult(OutcomeReverted, ntClassName(c.Prior[0])+" back through "+ntShell)

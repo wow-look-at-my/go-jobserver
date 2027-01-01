@@ -5,6 +5,7 @@ package jobserver
 import (
 	"encoding/json"
 	"maps"
+	"math"
 	"slices"
 	"sort"
 	"time"
@@ -225,6 +226,9 @@ func (s *Store) InboxJobs(inbox string) []*Job {
 
 // inboxLocked returns the record of each task of one inbox that changed after since, in creation order. Caller holds s.mu.
 func (s *Store) inboxLocked(inbox string, since uint64) []*Job {
+	if since > math.MaxInt64 {
+		return nil
+	}
 	key := inboxKey(inbox)
 	out, err := s.loadWhere("t.inbox = ? AND t.seq > ?", "t.created, t.id", key, int64(since))
 	if err != nil {

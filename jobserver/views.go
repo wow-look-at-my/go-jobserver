@@ -126,21 +126,20 @@ func (s *Server) viewRoutes(mux *http.ServeMux) {
 		s.writeJSON(w, Response{OK: true, Graph: &g, Summary: g.Summary})
 	})
 	mux.HandleFunc("GET /api/monitors", func(w http.ResponseWriter, r *http.Request) {
-		s.writeJSON(w, s.Handle(Request{Op: OpMonitors}))
+		s.writeJSON(w, s.HandleContext(r.Context(), Request{Op: OpMonitors}))
 	})
 	mux.HandleFunc("GET /api/kinds", func(w http.ResponseWriter, r *http.Request) {
-		s.writeJSON(w, s.Handle(Request{Op: OpKinds}))
+		s.writeJSON(w, s.HandleContext(r.Context(), Request{Op: OpKinds}))
 	})
 	mux.HandleFunc("GET /api/why/{id}", func(w http.ResponseWriter, r *http.Request) {
-		resp := s.Handle(Request{Op: OpWhy, ID: r.PathValue("id")})
-		if resp.Code == CodeNotFound {
-			s.writeJSONStatus(w, http.StatusNotFound, resp)
-			return
-		}
-		s.writeJSON(w, resp)
+		resp := s.HandleContext(r.Context(), Request{Op: OpWhy, ID: r.PathValue("id")})
+		s.writeJSONStatus(w, statusFor(resp), resp)
 	})
 	mux.HandleFunc("GET /api/scheduler", func(w http.ResponseWriter, r *http.Request) {
-		s.writeJSON(w, s.Handle(Request{Op: OpScheduler}))
+		s.writeJSON(w, s.HandleContext(r.Context(), Request{Op: OpScheduler}))
+	})
+	mux.HandleFunc("GET /api/occupancy", func(w http.ResponseWriter, r *http.Request) {
+		s.writeJSON(w, s.HandleContext(r.Context(), Request{Op: OpOccupancy}))
 	})
 }
 
@@ -177,6 +176,8 @@ func (s *Server) handleView(req Request) (Response, bool) {
 	case OpScheduler:
 		st := s.SchedulerStatus()
 		return Response{OK: true, Scheduler: &st}, true
+	case OpOccupancy:
+		return Response{OK: true, Occupancy: s.Occupancy()}, true
 	case OpWatch:
 		if req.Monitor == nil {
 			return Failure(fmt.Errorf("%w: watch needs a monitor", ErrBadState)), true

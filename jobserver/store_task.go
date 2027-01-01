@@ -80,13 +80,81 @@ func (s *Store) SetResult(id string, result json.RawMessage) error {
 		return fmt.Errorf("jobserver: task %s: the result is not valid JSON", j.ID)
 	}
 	j.Result = append(json.RawMessage(nil), result...)
-	if err := s.inTx(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT OR REPLACE INTO task_results (id, result) VALUES (?, ?)`, j.ID, []byte(j.Result))
-		return err
-	}); err != nil {
+	s.seq++
+	j.Seq = s.seq
+	s.idx.put(j)
+	err = s.inTx(func(tx *sql.Tx) error {
+		if err := writeResult(tx, j.ID, j.Result); err != nil {
+			return err
+		}
+		if err := updateTask(tx, j); err != nil {
+			return err
+		}
+		return remember(tx, j)
+	})
+	if rerr := s.retain(j); err == nil {
+		err = rerr
+	}
+	s.bump()
+	return err
+}
+
+func writeResult(tx execer, id string, result json.RawMessage) error {
+	if len(result) == 0 {
+		_, err := tx.Exec(`DELETE FROM task_results WHERE id = ?`, id)
 		return err
 	}
-	return s.save(j, nil)
+	_, err := tx.Exec(`INSERT OR REPLACE INTO task_results (id, result) VALUES (?, ?)`, id, []byte(result))
+	return err
+}
+
+// finishTask records a task's result and terminal state in one transaction if the task has not ended.
+func (s *Store) finishTask(id string, result json.RawMessage, st State, exitCode int, msg string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j, err := s.rec(id)
+	if err != nil || j.State.Terminal() {
+		return false, err
+	}
+	if len(result) > 0 && !json.Valid(result) {
+		return false, fmt.Errorf("jobserver: task %s: the result is not valid JSON", j.ID)
+	}
+	if len(result) > 0 {
+		j.Result = append(json.RawMessage(nil), result...)
+	}
+	j.State = st
+	j.ExitCode = exitCode
+	j.Finished = s.now()
+	j.Error = msg
+	j.LogBytes = s.logBytesLocked(j.ID)
+	j.MonitorStatus = nil
+	delete(s.reasonAt, j.ID)
+	d := closeOpen(j, j.Finished)
+	s.seq++
+	j.Seq = s.seq
+	s.idx.put(j)
+	err = s.inTx(func(tx *sql.Tx) error {
+		if len(result) > 0 {
+			if err := writeResult(tx, j.ID, j.Result); err != nil {
+				return err
+			}
+		}
+		if err := updateTask(tx, j); err != nil {
+			return err
+		}
+		if err := writeDetail(tx, j.ID, &d); err != nil {
+			return err
+		}
+		return remember(tx, j)
+	})
+	if rerr := s.retain(j); err == nil {
+		err = rerr
+	}
+	s.bump()
+	if cerr := s.closeLog(j.ID); err == nil {
+		err = cerr
+	}
+	return true, err
 }
 
 // startTaken starts a task that a consumer took. Only memory holds the handle, because a restart ends every consumer.
@@ -98,11 +166,10 @@ func (s *Store) startTaken(id, consumer, name string) error {
 	if err != nil {
 		return err
 	}
-	if j.ConsumerName != name {
-		if err := s.noteDetail(j, detailRec{ConsumerName: &name}); err != nil {
-			return err
-		}
+	if j.State != StateActive {
+		return fmt.Errorf("%w: %s is %s", ErrBadState, j.ID, j.State)
 	}
+	j.ConsumerName = name
 	j.Consumer = consumer
 	return s.startLocked(j)
 }
@@ -111,10 +178,16 @@ func (s *Store) startTaken(id, consumer, name string) error {
 func (s *Store) requeue(id, msg string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if j := s.held(CanonicalID(id)); j != nil && (j.openWaits > 0 || hasOpenStep(j)) {
-		if err := s.noteDetail(j, openEnded(j, time.Now())); err != nil {
-			return err
-		}
+	j, err := s.rec(id)
+	if err != nil {
+		return err
 	}
-	return s.setState(id, StateActive, msg)
+	var d *detailRec
+	if j.openWaits > 0 || hasOpenStep(j) {
+		ended := closeOpen(j, s.now())
+		d = &ended
+	}
+	j.State = StateActive
+	j.Error = msg
+	return s.save(j, d)
 }

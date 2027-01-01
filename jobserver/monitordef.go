@@ -190,6 +190,9 @@ func parseMonitor(n *apidsl.Node) (*MonitorKind, error) {
 			}
 			k.until = tmpl
 		case "describe":
+			if k.describe != "" {
+				return nil, fail("<describe> is set twice")
+			}
 			tmpl, err := compileElem(c)
 			if err != nil {
 				return nil, fail("<describe>: %v", err)
@@ -241,6 +244,9 @@ func (k *MonitorKind) parseCheck(n *apidsl.Node) error {
 	if k.Shape == "poll" {
 		if k.Timeout, err = durationAttr(n, "timeout", DefaultMonitorTimeout); err != nil {
 			return err
+		}
+		if k.Timeout <= 0 {
+			return fmt.Errorf("<poll>: timeout %s must be positive", k.Timeout)
 		}
 	}
 	for _, it := range n.Content() {
@@ -309,9 +315,13 @@ func parseRequest(n *apidsl.Node) (*monitorRequest, error) {
 	if r.method == "" {
 		r.method = "GET"
 	}
+	hasBody := false
 	for _, c := range n.Children() {
 		switch c.Name() {
 		case "url":
+			if r.url != "" {
+				return nil, errors.New("<request>: <url> is set twice")
+			}
 			tmpl, err := compileElem(c)
 			if err != nil {
 				return nil, fmt.Errorf("<url>: %w", err)
@@ -330,11 +340,15 @@ func parseRequest(n *apidsl.Node) (*monitorRequest, error) {
 			}
 			r.headers = append(r.headers, [2]string{c.Attr("name"), strings.TrimSpace(tmpl)})
 		case "body":
+			if hasBody {
+				return nil, errors.New("<request>: <body> is set twice")
+			}
 			tmpl, err := compileElem(c)
 			if err != nil {
 				return nil, fmt.Errorf("<body>: %w", err)
 			}
 			r.body = tmpl
+			hasBody = true
 		default:
 			return nil, fmt.Errorf("<request>: unknown element <%s>", c.Name())
 		}

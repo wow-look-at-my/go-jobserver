@@ -48,12 +48,29 @@ func (s *Server) Interrupt(id string) error {
 		if st.Terminal() {
 			return fmt.Errorf("%w: %s is %s", ErrBadState, id, st)
 		}
-		// Not running yet: cancel it outright so the scheduler skips it.
+		// Drop any pending admission request first, then re-check s.running in case dispatch won the race.
 		s.defCore.forget(id)
-		if _, err := s.store.finishIfLive(id, StateCancelled, "interrupted"); err != nil {
-			return err
+		s.mu.Lock()
+		h, ok = s.running[id]
+		s.mu.Unlock()
+		if !ok {
+			done, err := s.store.finishIfState(id, func(cur State) bool {
+				return !cur.Terminal() && cur != StateRunning
+			}, StateCancelled, -1, "interrupted", nil, -1)
+			if err != nil {
+				return err
+			}
+			if done {
+				s.Wake()
+				return nil
+			}
+			s.mu.Lock()
+			h, ok = s.running[id]
+			s.mu.Unlock()
+			if !ok {
+				return nil
+			}
 		}
-		return nil
 	}
 	h.cancel()
 	select {
@@ -71,12 +88,24 @@ func (s *Server) InterruptAll() int {
 	for id := range s.running {
 		ids = append(ids, id)
 	}
-	s.mu.Unlock()
 	sort.Strings(ids)
+	handles := make([]*runHandle, 0, len(ids))
 	for _, id := range ids {
-		if err := s.Interrupt(id); err != nil {
-			s.cfg.Logf("go-jobserver: interrupt %s: %v", id, err)
+		handles = append(handles, s.running[id])
+	}
+	s.mu.Unlock()
+	for _, h := range handles {
+		h.cancel()
+	}
+	deadline := time.NewTimer(interruptTimeout)
+	defer deadline.Stop()
+	for i, h := range handles {
+		select {
+		case <-h.done:
+		case <-deadline.C:
+			s.cfg.Logf("go-jobserver: interrupt %s: did not stop within %s", ids[i], interruptTimeout)
+			return len(handles)
 		}
 	}
-	return len(ids)
+	return len(handles)
 }

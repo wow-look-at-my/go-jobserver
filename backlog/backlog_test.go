@@ -102,10 +102,38 @@ func TestQueueSurvivesReopen(t *testing.T) {
 	require.Equal(t, []string{"a", "b"}, items)
 	require.Equal(t, 0, depth)
 
-	// A fully drained queue leaves nothing behind to reload.
+	// A fully drained queue leaves a JSON object on disk and reloads ready for new pushes.
+	raw, err := os.ReadFile(filepath.Join(dir, "h.json"))
+	require.NoError(t, err)
+	require.Equal(t, "{}", string(raw))
+
 	again := newStore(t, Config{Dir: dir})
 	require.Equal(t, 0, again.Depth("h", "backlog"))
 	require.Empty(t, again.List("h"))
+	res, err := again.Push("h", "backlog", []string{"c"})
+	require.NoError(t, err)
+	require.Equal(t, PushResult{Queued: 1, Depth: 1}, res)
+}
+
+func TestLegacyNullFileLoadsAndAcceptsPushes(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "queues")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "old.json"), []byte("null"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "empty.json"), []byte(`{"q": [], "n": null}`), 0o600))
+
+	s := newStore(t, Config{Dir: dir, MaxNamespaces: 1, MaxQueues: 1})
+	require.Empty(t, s.List("old"))
+	require.Empty(t, s.List("empty"))
+
+	// An empty push creates no queue and consumes no namespace slot.
+	res, err := s.Push("empty", "q", nil)
+	require.NoError(t, err)
+	require.Equal(t, PushResult{}, res)
+	require.Empty(t, s.List("empty"))
+
+	res, err = s.Push("old", "q", []string{"x"})
+	require.NoError(t, err)
+	require.Equal(t, PushResult{Queued: 1, Depth: 1}, res)
 }
 
 // The file format is a JSON object of queue name to an array of items, indented

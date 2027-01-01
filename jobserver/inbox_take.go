@@ -95,33 +95,39 @@ func (c *inboxCore) take(ctx context.Context, who Consumer, wait time.Duration) 
 	for {
 		queued := c.queued()
 		c.mu.Lock()
+		if c.closing {
+			c.mu.Unlock()
+			return "", nil, false, ErrStopped
+		}
 		if who == "" || c.consumer != who {
 			c.mu.Unlock()
 			return "", nil, false, ErrNotConsumer
 		}
 		wake := false
-		if b, ok := c.best(queued); ok {
-			if g := c.admitted[b.id]; g != nil {
-				delete(c.admitted, g.id)
-				if err := c.s.store.startTaken(g.id, string(who), c.consumerName); err != nil {
+		if !c.s.store.Paused() {
+			if b, ok := c.best(queued); ok {
+				if g := c.admitted[b.id]; g != nil {
+					delete(c.admitted, g.id)
+					if err := c.s.store.startTaken(g.id, string(who), c.consumerName); err != nil {
+						c.mu.Unlock()
+						g.lease.Release()
+						continue
+					}
+					g.consumer = who
+					c.out[g.id] = g
+					if g.timeout > 0 {
+						g.timer = time.AfterFunc(g.timeout, func() { c.expire(g.id) })
+					}
+					wake = len(c.held) > 0
+					clear(c.held)
 					c.mu.Unlock()
-					g.lease.Release()
-					continue
+					if wake {
+						c.s.Wake()
+					}
+					return g.id, g.spec, true, nil
 				}
-				g.consumer = who
-				c.out[g.id] = g
-				if g.timeout > 0 {
-					g.timer = time.AfterFunc(g.timeout, func() { c.expire(g.id) })
-				}
-				wake = len(c.held) > 0
-				clear(c.held)
-				c.mu.Unlock()
-				if wake {
-					c.s.Wake()
-				}
-				return g.id, g.spec, true, nil
+				wake = c.yield(b)
 			}
-			wake = c.yield(b)
 		}
 		ch := c.avail
 		c.mu.Unlock()
@@ -133,6 +139,8 @@ func (c *inboxCore) take(ctx context.Context, who Consumer, wait time.Duration) 
 		}
 		select {
 		case <-ch:
+		case <-c.s.quit:
+			return "", nil, false, ErrStopped
 		case <-deadline:
 			return "", nil, false, nil
 		case <-ctx.Done():

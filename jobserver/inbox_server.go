@@ -54,19 +54,16 @@ func (s *Server) openInbox(name string, keys *priority.Keys, rank int, run runFu
 	if name == "" || name == DefaultInboxName {
 		return nil, fmt.Errorf("%w: %q", ErrInboxExists, name)
 	}
-	s.mu.Lock()
-	if _, taken := s.inboxes[name]; taken {
-		s.mu.Unlock()
+	s.inboxOpenMu.Lock()
+	defer s.inboxOpenMu.Unlock()
+	if s.inbox(name) != nil {
 		return nil, fmt.Errorf("%w: %q", ErrInboxExists, name)
 	}
-	c := newInboxCore(s, name, keys, rank, run)
-	c.hooks = hooks
-	s.inboxes[name] = c
-	s.mu.Unlock()
+	// Recover leftover tasks before exposing the inbox so tick() cannot offer an unrecovered task.
 	for _, t := range s.store.liveIn(name) {
 		if check != nil {
 			if err := check(t.spec); err != nil {
-				s.finish(t.id, StateFailed, -1, "the spec does not decode: "+err.Error(), nil, 0)
+				s.finish(t.id, StateFailed, -1, "the spec does not decode: "+err.Error(), nil, -1)
 				continue
 			}
 		}
@@ -79,8 +76,17 @@ func (s *Server) openInbox(name string, keys *priority.Keys, rank int, run runFu
 			}
 			continue
 		}
-		s.finish(t.id, StateFailed, -1, msgConsumerGone, nil, 0)
+		s.finish(t.id, StateFailed, -1, msgConsumerGone, nil, -1)
 	}
+	c := newInboxCore(s, name, keys, rank, run)
+	c.hooks = hooks
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, ErrStopped
+	}
+	s.inboxes[name] = c
+	s.mu.Unlock()
 	s.Wake()
 	return c, nil
 }
@@ -123,15 +129,12 @@ func (s *Server) settleTask(id string, result json.RawMessage, err error) {
 		s.errs[id] = err
 		s.mu.Unlock()
 		s.store.setErr(id, err)
-		s.finish(id, StateFailed, -1, err.Error(), nil, 0)
+		s.finish(id, StateFailed, -1, err.Error(), nil, -1)
 		return
 	}
-	if len(result) > 0 {
-		if rerr := s.store.SetResult(id, result); rerr != nil {
-			s.cfg.Logf("go-jobserver: result %s: %v", id, rerr)
-		}
+	if _, ferr := s.store.finishTask(id, result, StateCompleted, 0, ""); ferr != nil {
+		s.cfg.Logf("go-jobserver: finish %s: %v", id, ferr)
 	}
-	s.finish(id, StateCompleted, 0, "", nil, 0)
 }
 
 // finishIfLive ends a task that has not ended yet.
@@ -172,10 +175,14 @@ func (s *Server) drain(name string) {
 		if t.state == StateRunning {
 			continue
 		}
-		if c != nil && c.forget(t.id) {
+		if c != nil && c.forgetQueued(t.id) {
 			continue
 		}
-		s.finishIfLive(t.id, StateCancelled, msgDrained)
+		if _, err := s.store.finishIfState(t.id, func(st State) bool {
+			return !st.Terminal() && st != StateRunning
+		}, StateCancelled, -1, msgDrained, nil, -1); err != nil && !errors.Is(err, ErrNotFound) {
+			s.cfg.Logf("go-jobserver: drain %s: %v", t.id, err)
+		}
 	}
 	s.Wake()
 }
@@ -237,6 +244,8 @@ func (s *Server) waitRecord(ctx context.Context, rec *Job) (*Job, error) {
 		}
 		select {
 		case <-ch:
+		case <-s.quit:
+			return nil, ErrStopped
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -262,6 +271,8 @@ func (s *Server) waitJob(ctx context.Context, id string) (*Job, error) {
 		}
 		select {
 		case <-ch:
+		case <-s.quit:
+			return nil, ErrStopped
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}

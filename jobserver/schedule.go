@@ -118,6 +118,9 @@ func (s *Server) scheduleLoop() {
 		case <-s.quit:
 			return
 		case <-t.C:
+			if s.isStopped() {
+				return
+			}
 			s.every.fireDue()
 		}
 	}
@@ -164,6 +167,8 @@ func (ss *scheduleSet) fireDue() {
 			d.e.last = t
 			d.e.info.LastTask, d.e.info.LastAdded, d.e.info.LastError = t.ID, now, ""
 			d.e.info.Added++
+		default:
+			d.e.info.LastError = ""
 		}
 		ss.mu.Unlock()
 		if err != nil {
@@ -201,6 +206,9 @@ func (ib *Inbox[T, R]) Every(name string, every time.Duration, build func() (T, 
 		s = b.Server
 	default:
 		return fmt.Errorf("%w: inbox %s: %w", ErrBadInbox, ib.name, errClientSchedule)
+	}
+	if every > 0 && build == nil {
+		return fmt.Errorf("%w: schedule %s has no build function", ErrBadState, name)
 	}
 	return s.SetSchedule(name, Schedule{Every: every, Add: func() (*Task, error) {
 		spec, p, ok := build()

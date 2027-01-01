@@ -187,10 +187,8 @@ func applyNice(pid, nice int, host hostFacts) controlResult {
 			prior = []int{value}
 		}
 	}
-	res := controlCall(func() error { return setNiceTo(pid, nice) },
-		OutcomeApplied, "nice "+strconv.Itoa(nice), nil, false)
-	res.prior, res.hadPrior = prior, prior != nil
-	return res
+	return controlCall(func() error { return setNiceTo(pid, nice) },
+		OutcomeApplied, "nice "+strconv.Itoa(nice), prior, prior != nil)
 }
 
 // niceSpelling is how this host's getpriority answers: with the nice value itself, or with its complement.
@@ -274,11 +272,14 @@ func revertNice(c Control) controlResult {
 // missingCall reports whether a host's syscall layer carries no such call,
 // which is where a route built on that call hands over to another.
 func missingCall(err error) bool {
-	return errors.Is(err, syscall.ENOSYS) || errors.Is(err, errNoAffinity)
+	return errors.Is(err, syscall.ENOSYS) || errors.Is(err, errNoAffinity) || errors.Is(err, errNoPriority)
 }
 
 // errNoAffinity is what a host without sched_setaffinity(2) reports.
 var errNoAffinity = errors.New("jobserver: this host has no sched_setaffinity")
+
+// errNoPriority is what a host without setpriority(2) reports.
+var errNoPriority = errors.New("jobserver: this host has no setpriority")
 
 // callFailure classifies a failed process-control call. A call the host's
 // syscall layer does not carry is a missing capability, which is not the host
@@ -383,11 +384,20 @@ func probeHost() hostProbe {
 		out.niceWhy = out.freezeWhy
 		return out
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	var waitErr error
+	done := make(chan struct{})
+	go func() {
+		waitErr = cmd.Wait()
+		close(done)
+	}()
 	stop := func() {
-		_ = cmd.Process.Kill()
 		_ = stdin.Close()
+		select {
+		case <-done:
+			return
+		default:
+		}
+		_ = cmd.Process.Kill()
 		select {
 		case <-done:
 		case <-time.After(time.Second):
@@ -404,60 +414,9 @@ func probeHost() hostProbe {
 	}
 	// The priority question goes first, because the stop half ends the child.
 	out.spelling, out.niceWhy = probeNiceSpelling(cmd.Process.Pid)
-	out.canFreeze, out.freezeWhy = stopTest(cmd.Process.Pid, stdin, done)
+	out.canFreeze, out.freezeWhy = stopTest(cmd.Process.Pid, stdin, done, func() error { return waitErr })
 	stop()
 	return out
-}
-
-// stopTest asks what a host's stop signal does to a process, and releases it
-// to find out. Releasing is what tells the hosts apart. The child reads its
-// input from that pipe, so a process that was suspended leaves as soon as the
-// pipe closes.
-func stopTest(pid int, stdin io.Closer, done <-chan error) (bool, string) {
-	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
-		return false, "the stop signal was refused: " + err.Error()
-	}
-	time.Sleep(suspendProbeSettle)
-	stopped := syscall.Kill(pid, 0) == nil
-	_ = syscall.Kill(pid, syscall.SIGCONT)
-	_ = stdin.Close()
-	select {
-	case err := <-done:
-		if endedBySignal(err) {
-			return false, "the stop signal ended the process"
-		}
-		if err != nil || !stopped {
-			return false, "the probe process left on its own: " + describeExit(err)
-		}
-		return true, "the stop signal suspended the process"
-	case <-time.After(suspendProbeRelease):
-	}
-	return false, "the probe process never came back from the stop"
-}
-
-// aliveFor waits for a process to exist, and reports whether it did.
-func aliveFor(pid int, wait time.Duration) bool {
-	deadline := time.Now().Add(wait)
-	for {
-		if syscall.Kill(pid, 0) == nil {
-			return true
-		}
-		if !time.Now().Before(deadline) {
-			return false
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
-
-// endedBySignal reports whether a process died by a signal rather than leaving
-// on its own.
-func endedBySignal(err error) bool {
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) {
-		return false
-	}
-	status, ok := exit.Sys().(syscall.WaitStatus)
-	return ok && status.Signaled()
 }
 
 // describeExit names how a process ended.

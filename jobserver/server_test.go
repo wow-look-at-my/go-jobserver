@@ -346,7 +346,9 @@ func currentState(t *testing.T, srv *Server, id string) State {
 	t.Helper()
 	j, err := srv.Get(id)
 	require.NoError(t, err)
-	return j.State
+	var st State
+	srv.Read(func() { st = j.State })
+	return st
 }
 
 func TestServerLimitsConcurrency(t *testing.T) {

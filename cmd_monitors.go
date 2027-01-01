@@ -3,7 +3,7 @@
 package main
 
 import (
-	"errors"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -23,7 +23,7 @@ func newMonitorsCmd(g *globals) *cobra.Command {
 		Short: "List the monitors, what each one last saw, and the jobs that wait on it",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			resp, err := call(g, jobserver.Request{Op: jobserver.OpMonitors})
+			resp, err := do(g, jobserver.Request{Op: jobserver.OpMonitors})
 			if err != nil {
 				return err
 			}
@@ -47,7 +47,14 @@ func printMonitors(ms []jobserver.MonitorView, now time.Time) error {
 	fmt.Fprintln(w, "ID\tSTATE\tWATCHES\tCHECKS\tLAST CHECK\tLAST RESULT\tWAITING JOBS")
 	for _, m := range ms {
 		checks, last, result := "-", "-", "-"
-		if st := m.MonitorStatus; st != nil {
+		st := m.MonitorStatus
+		if st == nil && m.State.Terminal() && len(m.Result) > 0 {
+			var decoded jobserver.MonitorStatus
+			if json.Unmarshal(m.Result, &decoded) == nil {
+				st = &decoded
+			}
+		}
+		if st != nil {
 			checks = fmt.Sprint(st.Checks)
 			if !st.LastCheck.IsZero() {
 				last = now.Sub(st.LastCheck).Round(time.Second).String() + " ago"
@@ -56,7 +63,8 @@ func printMonitors(ms []jobserver.MonitorView, now time.Time) error {
 			if st.LastError != "" {
 				result = "ERROR: " + st.LastError
 			}
-		} else if m.State.Terminal() {
+		}
+		if m.State.Terminal() && m.Error != "" {
 			result = m.Error
 		}
 		waiting := "-"
@@ -66,22 +74,4 @@ func printMonitors(ms []jobserver.MonitorView, now time.Time) error {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", m.ID, m.State, m.Monitor.Key(), checks, last, result, waiting)
 	}
 	return w.Flush()
-}
-
-// call sends one request to the daemon and turns a refusal into an error.
-func call(g *globals, req jobserver.Request) (jobserver.Response, error) {
-	c, ctx, cancel, err := client(g)
-	if err != nil {
-		return jobserver.Response{}, err
-	}
-	defer cancel()
-	defer c.Close()
-	resp, err := c.Do(ctx, req)
-	if err != nil {
-		return resp, err
-	}
-	if !resp.OK {
-		return resp, errors.New(resp.Error)
-	}
-	return resp, nil
 }
