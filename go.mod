@@ -1,4 +1,4 @@
-module github.com/wow-look-at-my/go-jobserver
+module github.com/wow-look-at-my/go-jobserver // go-toolchain:generate=de9c4e9c72f6
 
 go 1.26.0
 

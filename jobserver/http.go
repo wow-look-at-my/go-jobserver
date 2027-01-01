@@ -44,6 +44,8 @@ func (s *Server) Mux() *router.Router {
 	r.Register(sameOrigin)
 	r.HandleFunc("GET /{$}", router.Allow, s.pageDashboard)
 	r.HandleFunc("GET /job/{id}", router.Allow, s.pageJob)
+	r.HandleFunc("GET /assets/", router.Allow, s.serveAsset)
+	r.HandleFunc("GET /api/dashboard", router.Allow, s.apiDashboard)
 	r.HandleFunc("GET /api/jobs", router.Allow, s.apiList)
 	r.HandleFunc("POST /api/jobs", sameOrigin, s.apiEnqueue)
 	r.HandleFunc("POST /api/interrupt", sameOrigin, s.apiInterrupt)
@@ -237,6 +239,15 @@ func (s *Server) apiLogs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		max = n
+	}
+	if q.Get("format") == "chunks" {
+		stream := q.Get("stream")
+		if stream != "" && stream != "all" && stream != StreamStdout && stream != StreamStderr {
+			s.writeJSONStatus(w, http.StatusBadRequest, Failure(fmt.Errorf("%w: invalid stream %q", ErrBadState, stream)))
+			return
+		}
+		s.apiLogsChunks(w, r.PathValue("id"), offset, max, stream)
+		return
 	}
 	out, err := s.Logs(r.PathValue("id"), offset, max)
 	if err != nil {
