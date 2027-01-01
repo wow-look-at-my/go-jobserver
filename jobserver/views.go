@@ -140,6 +140,16 @@ func (s *Server) viewRoutes(r *router.Router) {
 	r.HandleFunc("GET /api/scheduler", router.Allow, func(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, s.HandleContext(r.Context(), Request{Op: OpScheduler}))
 	})
+	r.HandleFunc("GET /api/scheduler-load", router.Allow, func(w http.ResponseWriter, r *http.Request) {
+		body, err := json.Marshal(s.SchedulerLoadView())
+		if err != nil {
+			s.writeJSONStatus(w, http.StatusInternalServerError, Failure(err))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(body)
+	})
 	r.HandleFunc("GET /api/occupancy", router.Allow, func(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, s.HandleContext(r.Context(), Request{Op: OpOccupancy}))
 	})

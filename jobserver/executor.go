@@ -40,8 +40,17 @@ func (ExecRunner) Run(ctx context.Context, j *Job, out io.Writer, started func(p
 	if len(j.Env) > 0 {
 		cmd.Env = append(os.Environ(), j.Env...)
 	}
-	cmd.Stdout = out
-	cmd.Stderr = out
+	type splitLogWriter interface {
+		Stdout() io.Writer
+		Stderr() io.Writer
+	}
+	if sw, ok := out.(splitLogWriter); ok {
+		cmd.Stdout = sw.Stdout()
+		cmd.Stderr = sw.Stderr()
+	} else {
+		cmd.Stdout = out
+		cmd.Stderr = out
+	}
 	// Cancellation kills the job's whole process group.
 	prepareProcess(cmd)
 	cmd.WaitDelay = waitDelay

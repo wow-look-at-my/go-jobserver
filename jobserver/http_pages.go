@@ -5,16 +5,48 @@ package jobserver
 import (
 	"bytes"
 	"embed"
+	"encoding/json"
 	"fmt"
 	"html/template"
+	"io/fs"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 )
 
-//go:embed dashboard.html
+//go:generate sh fetch-snippets.sh -out web/snippets
+
+//go:embed dashboard.html web
 var dashboardFiles embed.FS
+
+var assetTypes = map[string]string{
+	"dashboard.css": "text/css; charset=utf-8",
+	"app.js":        "text/javascript; charset=utf-8",
+	"logview.js":    "text/javascript; charset=utf-8",
+	"schedview.js":  "text/javascript; charset=utf-8",
+}
+
+// serveAsset serves embedded dashboard CSS, ES modules, and build-time fetched js-snippets modules.
+func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimPrefix(r.URL.Path, "/assets/")
+	ct, ok := assetTypes[name]
+	if !ok {
+		if !strings.HasPrefix(name, "snippets/") || !strings.HasSuffix(name, ".js") || !fs.ValidPath(name) {
+			http.NotFound(w, r)
+			return
+		}
+		ct = "text/javascript; charset=utf-8"
+	}
+	data, err := dashboardFiles.ReadFile("web/" + name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "no-cache")
+	_, _ = w.Write(data)
+}
 
 // pages is parsed once; a parse failure is a build-time mistake, so it panics
 // at first use rather than serving a broken page.
@@ -41,17 +73,30 @@ func (s *Server) pageJob(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
-	out, _ := s.Logs(id, 0, pageLogLimit+1)
-	truncated := len(out) > pageLogLimit
-	if truncated {
-		out = out[:pageLogLimit]
+	res, _ := s.store.ReadLogChunks(id, 0, pageLogLimit, "")
+	var raw strings.Builder
+	for _, c := range res.Chunks {
+		raw.WriteString(c.Text)
 	}
 	s.renderPage(w, pageData{
-		Job:       j,
-		Output:    string(out),
-		Truncated: truncated,
-		Now:       time.Now(),
+		Job:        j,
+		Output:     raw.String(),
+		Chunks:     res.Chunks,
+		HasStderr:  res.HasStderr,
+		NextOffset: res.NextOffset,
+		TotalBytes: res.TotalBytes,
+		Truncated:  res.TotalBytes > res.NextOffset,
+		Now:        time.Now(),
 	})
+}
+
+// jobInitPayload is the initial structured log snapshot embedded in /job/{id}.
+type jobInitPayload struct {
+	Chunks     []LogChunk `json:"chunks"`
+	NextOffset int64      `json:"nextOffset"`
+	TotalBytes int64      `json:"totalBytes"`
+	Terminal   bool       `json:"terminal"`
+	State      State      `json:"state"`
 }
 
 // renderPage fills the parts of data that read records, and renders the page, under the store's read lock. It writes
@@ -62,6 +107,15 @@ func (s *Server) renderPage(w http.ResponseWriter, data pageData) {
 	s.store.Read(func() {
 		if data.Job != nil {
 			data.Mechanisms = enabledMechanisms(data.Job.Policy)
+			if b, merr := json.Marshal(jobInitPayload{
+				Chunks:     data.Chunks,
+				NextOffset: data.NextOffset,
+				TotalBytes: data.TotalBytes,
+				Terminal:   data.Job.State.Terminal(),
+				State:      data.Job.State,
+			}); merr == nil {
+				data.JobInit = string(b)
+			}
 		}
 		err = pages.ExecuteTemplate(&buf, "dashboard.html", data)
 	})
@@ -86,7 +140,12 @@ type pageData struct {
 	Jobs       []*Job
 	Job        *Job
 	Output     string
+	Chunks     []LogChunk
+	HasStderr  bool
+	NextOffset int64
+	TotalBytes int64
 	Truncated  bool
+	JobInit    string
 	Graph      []GraphRow
 	Now        time.Time
 	Mechanisms string

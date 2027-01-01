@@ -95,6 +95,9 @@ func (s *Store) Prune(now time.Time, r Retention) ([]string, error) {
 		if err := os.Remove(s.LogPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}
+		if err := os.Remove(s.StreamPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
 	}
 	s.bump()
 	return drop, errors.Join(errs...)

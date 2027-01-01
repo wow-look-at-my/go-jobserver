@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"sync/atomic"
 )
 
@@ -101,7 +102,7 @@ func (s *Store) ReadLog(id string, offset int64, max int) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, int64(max)))
 }
 
-// RemoveLog drops a job's output file. It is used when a job is removed.
+// RemoveLog drops a job's output file and stream index. It is used when a job is removed.
 func (s *Store) RemoveLog(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -113,37 +114,59 @@ func (s *Store) RemoveLog(id string) error {
 	_ = s.closeLog(id)
 	err := os.Remove(s.LogPath(id))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		err = nil
+	}
+	if serr := os.Remove(s.StreamPath(id)); serr != nil && !errors.Is(serr, os.ErrNotExist) && err == nil {
+		err = serr
 	}
 	return err
 }
 
 // A LogWriter appends one job's output.
 type LogWriter struct {
-	f *os.File
-	n atomic.Int64
+	mu          sync.Mutex
+	f           *os.File
+	streams     *os.File
+	streamsPath string
+	n           atomic.Int64
 }
 
 // Write appends output.
 func (w *LogWriter) Write(p []byte) (int, error) {
-	n, err := w.f.Write(p)
-	w.n.Add(int64(n))
-	return n, err
+	return w.writeStream(streamTagStdout, p, false)
 }
 
 // N is how many bytes the file holds: those it held when opened, and those appended since.
 func (w *LogWriter) N() int64 { return w.n.Load() }
 
 // Sync flushes the file to stable storage.
-func (w *LogWriter) Sync() error { return w.f.Sync() }
+func (w *LogWriter) Sync() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	err := w.f.Sync()
+	if w.streams != nil {
+		_ = w.streams.Sync()
+	}
+	return err
+}
 
 // Close syncs and closes the file.
 func (w *LogWriter) Close() error {
-	if err := w.f.Sync(); err != nil {
-		w.f.Close()
-		return err
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var err error
+	if serr := w.f.Sync(); serr != nil {
+		err = serr
 	}
-	return w.f.Close()
+	if cerr := w.f.Close(); cerr != nil && err == nil {
+		err = cerr
+	}
+	if w.streams != nil {
+		_ = w.streams.Sync()
+		_ = w.streams.Close()
+		w.streams = nil
+	}
+	return err
 }
 
 // closeLog closes a job's cached log file and forgets it. The caller holds the lock.
@@ -186,7 +209,7 @@ func (s *Store) logWriterLocked(id string) (*LogWriter, error) {
 		f.Close()
 		return nil, err
 	}
-	w := &LogWriter{f: f}
+	w := &LogWriter{f: f, streamsPath: s.StreamPath(id)}
 	w.n.Store(info.Size())
 	s.logs[id] = w
 	return w, nil
