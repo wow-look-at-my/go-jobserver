@@ -1,6 +1,6 @@
 # Monitor definitions
 
-`go-jobserver run --monitors <file.xml>` loads the monitor kinds. The document is read with [api-dsl](https://github.com/wow-look-at-my/api-dsl), so `<value>`, `<if>` and `<for>` work in any template content. An element or attribute the loader does not know is a load error.
+`go-jobserver run --monitors <file.xml>` loads the monitor kinds. An element or attribute the loader does not know is a load error.
 
 ```xml
 <monitors>
@@ -66,10 +66,8 @@ A check error is logged at error level and retried on the same cadence. It is ne
 |---|---|
 | `.arg` | the monitor's args |
 | `.var` | the document's vars, overridden by the host's |
-| `.status`, `.response`, `.body` | the result of a poll's only request. `.response` is the parsed JSON, or the text |
 | `.req.<name>` | the same three fields for each named request |
 | `.now` | the time of the check, in Unix seconds |
-| `.exit`, `.stdout`, `.stderr` | a poll argv result |
 | `.line` | one stream line |
 
 There is no `.env`. Credentials come from a transport: the host registers a named `http.RoundTripper` in `MonitorEnv.Transports`, and `<request transport="name">` uses it.

@@ -113,8 +113,6 @@ Every route answers JSON, and `POST /api/<op>` takes the same request envelope t
 | `POST /api/interrupt/{id}` | cancel one job |
 | `GET /api/stats` | counters for the server |
 
-Operations are `enqueue`, `activate`, `depend`, `deps`, `list`, `get`, `logs`, `pause`, `resume`, `interrupt`, `interrupt-all`, `policy` and `stats`.
-
 A client has several seconds to send its request headers. The client also has a minute to send the whole request, and a couple of minutes of quiet between requests on one connection. A response has no time limit. A slow reader can fetch a large log. The TCP port and the file socket share these limits.
 
 ## Pause, resume and interruption
@@ -138,7 +136,7 @@ The daemon adds up each job's CPU time. It records the total on the job as `cpu_
 
 The daemon does no sampling of its own. Every reading comes from [simple-stats-api](https://github.com/wow-look-at-my/simple-stats-api)'s `cpusample` package, which it imports. On Linux the process table comes from `/proc`. Elsewhere it comes from `ps -Ao pid=,ppid=,pgid=,time=,comm=`. A host with neither says so in the status instead of reporting zero.
 
-`--stats-url URL` (`StatsURL` in `SchedulerConfig`) reads the host load from a running simple-stats-api instead of this host's `/proc/stat`. The scheduler and a dashboard on that server show the same numbers. A server that cannot be reached, answers late, or lacks `cpu/percent`, `cpu/count` or `system/procs_running` is an unreadable host load (below). Process trees are still read on this host, because a PID only means something in the daemon's own PID namespace.
+`--stats-url URL` (`StatsURL` in `SchedulerConfig`) reads the host load from a running simple-stats-api instead of this host's `/proc/stat`. The scheduler and a dashboard on that server show the same numbers. Process trees are still read on this host, because a PID only means something in the daemon's own PID namespace.
 
 #### An unreadable host load is a configuration error
 
@@ -290,7 +288,9 @@ case <-done:
 }
 ```
 
-**Admission.** A lease is granted when its group has a free slot and, unless it is `GroupOnly`, when the count cap has room. Its cost fits the CPU budget plus two CPUs (see "Before a job starts"). An `Urgent` lease goes ahead of every queued lease that is not urgent. It may book up to two more CPUs, so work that fills the CPUs never holds it back. Priority keys sort queued leases. `SchedulerConfig.PriorityKeys` lists them, each with a hyphenated name, a description and a default. A lease sets values by name in `LeaseRequest.Priority`.
+**Admission.** A lease is granted when its group has a free slot and, unless it is `GroupOnly`, when the count cap has room. Its cost fits the CPU budget plus two CPUs (see "Before a job starts"). An `Urgent` lease goes ahead of every queued lease that is not urgent. It may book up to two more CPUs, so work that fills the CPUs never holds it back. Priority keys sort queued leases.
+
+`SchedulerConfig.PriorityKeys` lists them, each with a hyphenated name, a description and a default. A lease sets values by name in `LeaseRequest.Priority`.
 
 A key it leaves out takes the key's default. The scheduler compares the keys from the top of the list down, lower first. The first key that differs decides, and arrival order breaks a full tie. A name the list does not hold, and a value or a default that is not a whole number, are refused.
 
@@ -298,7 +298,7 @@ A key it leaves out takes the key's default. The scheduler compares the keys fro
 
 A lease that starts a new batch pulls the rest of that batch in right behind it. A lease's cost is what it declares, then its class's measured history, then the default.
 
-Every queued lease is told what it waits on (`cap`, `group` or `cpu`), its position and a reason.
+Every queued lease is told what it waits on, its position and a reason.
 
 **Governance.** Every sample, the governor measures each running job through its process tree or its `Actuator`. It then acts on what it measured:
 
@@ -310,7 +310,7 @@ Every queued lease is told what it waits on (`cap`, `group` or `cpu`), its posit
 
 When a lease is released, the scheduler reverts its controls and records what it used in the history of its class. Its CPU time over the time it was measured. The next lease of that class costs that much.
 
-An `Actuator` measures and controls work the governor cannot see as a process tree: `Usage` reports CPUs used. `Apply`, `Revert` and `Cap` carry out a mechanism. `Status`, `Readings`, `Controls`, `Events` and `Classes` report the live state.
+An `Actuator` measures and controls work the governor cannot see as a process tree: `Usage` reports CPUs used.
 
 ## Inboxes
 
@@ -330,24 +330,24 @@ build, err := jobserver.OnSuccess(fetch, server.DefaultInbox(), &jobserver.Comma
 ```
 
 - **Priority.** The `priority.MultiPriorityKey` fields of the inbox type are its keys, in field order. Lower goes first, the first value that differs decides, and arrival breaks a tie. `InboxPriority` orders inboxes against each other. The default inbox's key is `DefaultPriorityKey`, and its tasks go through the same admission.
-- **Triggers.** `OnSuccess`, `OnFail` and `OnEnded` add a task that waits on another, in any inbox. A trigger that can no longer fire cancels its task. `Server.Task(id)` gives a handle to any task by ID, to trigger on.
+- **Triggers.** A trigger that can no longer fire cancels its task. `Server.Task(id)` gives a handle to any task by ID, to trigger on.
 - **Reprioritize.** `SetPriority(t, p)` replaces the priority of a task that is not admitted yet. A task that waits for admission goes back in line at its new place. An admitted task keeps its priority. The call fails with `ErrBadState`.
 - **Shared scheduler.** `Config.Scheduler` hands the server a scheduler the host already admits its own leases through. The tasks then share its slots, groups and CPU budget, and the host closes it. A `Run` method gets its lease from `LeaseFromContext(ctx)`.
-- **Lease shaping.** An optional `LeaseFor(spec) LeaseRequest` method sets the `Class`, `Fallback`, `Group`, `Batch`, `GroupOnly`, `Urgent`, `Policy` and `Limits` each task asks admission with. The lease ID stays the task ID, and the inbox's keys still order its tasks. An optional `OnQueue(taskID, QueueState)` method hears where each task waits for admission, then a zero `QueueState` when the task is admitted. It runs under the scheduler's lock. It must not block.
+- **Lease shaping.** The lease ID stays the task ID, and the inbox's keys still order its tasks. An optional `OnQueue(taskID, QueueState)` method hears where each task waits for admission, then a zero `QueueState` when the task is admitted. It runs under the scheduler's lock. It must not block.
 - **Monitors.** With `Config.Monitors` set, the server opens the `monitor` inbox. `Server.Watch(spec, title)` adds a task that watches a condition, and a dependent task triggers on it. See [docs/monitors.md](docs/monitors.md).
-- **Why.** `Server.Why(id)` says what a task waits on. This covers a trigger or dependency, a monitor's last check, the run cap, a group, CPU, a consumer, a draft or a pause. `Explain`, `Summary`, `Graph` and `MonitorViews` give the same for every task. HTTP serves them at `/api/why/{id}`, `/api/graph`, `/api/monitors`, `/api/kinds` and `/api/scheduler`.
-- **Schedules.** `inbox.Every(name, every, build)` adds the task `build` makes every interval. `Server.SetSchedule(name, Schedule{Every, Add, OnSkip})` takes any add function. A tick skips, and `OnSkip` hears it, while the last task of the schedule has not ended. `RemoveSchedule` drops one, and `Schedules`, `Stats` and `Details` show them.
+- **Why.** `Server.Why(id)` says what a task waits on. This covers a trigger or dependency, a monitor's last check, the run cap, a group, CPU, a consumer, a draft or a pause. HTTP serves them.
+- **Schedules.** `inbox.Every(name, every, build)` adds the task `build` makes every interval. `Server.SetSchedule(name, Schedule{Every, Add, OnSkip})` takes any add function. A tick skips, and `OnSkip` hears it, while the last task of the schedule has not ended.
 - **Consumers.** `Bind` attaches one consumer. `Bind(name)` gives it a name. Each task it takes keeps that name in `ConsumerName`, through a restart and a compaction, after the consumer is gone. A new `Bind` or an `Unbind` fails its checked-out tasks with "the consumer went away". A stale handle gets `ErrNotConsumer`. `Take` returns the queued task that sorts first by `Compare`, then by arrival, and waits for the admission of that task. An admitted task that sorts after it gives back its slot until it is taken. The task holds its slot until `Done`. `Lookup(id)` returns a task of the inbox, or `ErrNotFound`.
 - **Start.** The database holds each task's spec and result as JSON. `NewInbox` with the same name takes them back. A task a consumer held fails, and a task of an inbox with `Run` runs again.
-- **Task details.** A consumer reports on a task it holds through the inbox. `SetTitle(c, t, title)`, `Step(c, t, parent, title)`, `EndStep(c, t, step, status, msg)` and `RenameStep(c, t, step, title)` for named steps that nest, `OpenWait(c, t, reason)`, `OpenWaitInfo(c, t, info)`, `UpdateWait(c, t, wait, info)` and `CloseWait(c, t, wait)` for spans where the task waits. `Log(c, t, line)` for its log. `SetOutcome(c, t, label)` sets a short label for the result, such as `skipped`, so a reader of `Tasks` tells the kind of result without the result. A `Run` method gets its task from `TaskFromContext(ctx)` and passes the empty `Consumer`. `EndStep` takes `succeeded`, `failed`, `skipped` or `abandoned`. A step that ends first ends each sub-step still open under it as `abandoned`, with the message "its parent step ended first". A step still open when the task ends becomes `abandoned`. Past its bound, a task drops its oldest closed step or wait, and `StepsDropped` and `WaitsDropped` count the drops. An open one never goes. A task whose held steps or waits are all open gets `ErrAllOpen`.
-- **Waits.** A `WaitInfo` gives a wait its `Reason`, `Kind`, `Key`, `Until` bound and up to 16 `Attrs`. `UpdateWait` replaces what an open wait says and keeps its ID and start. While a task waits for admission, the scheduler records a wait with `Queue` set, its `Kind`, `Key` and `Reason` taken from the `QueueState`. A new kind or key ends it and opens the next, and admission ends it. The database keeps every wait, so a queued task shows its wait after a restart.
+- **Task details.** A consumer reports on a task it holds through the inbox. `Log(c, t, line)` for its log. `SetOutcome(c, t, label)` sets a short label for the result, such as `skipped`, so a reader of `Tasks` tells the kind of result without the result. A `Run` method gets its task from `TaskFromContext(ctx)` and passes the empty `Consumer`. A step that ends first ends each sub-step still open under it as `abandoned`, with the message "its parent step ended first". A step still open when the task ends becomes `abandoned`. Past its bound, a task drops its oldest closed step or wait, and `StepsDropped` and `WaitsDropped` count the drops. An open one never goes. A task whose held steps or waits are all open gets `ErrAllOpen`.
+- **Waits.** `UpdateWait` replaces what an open wait says and keeps its ID and start. A new kind or key ends it and opens the next, and admission ends it. The database keeps every wait, so a queued task shows its wait after a restart.
 - **Reading tasks.** `Details(t)` reads one task: title, state, timings, steps, waits, log size, and `Queue`, what a queued task waits on in the scheduler. `Tasks(since)` lists the tasks of the inbox that changed after a `Seq`. A new `Epoch` or `Pruned` in the page means the reader reads again from zero. `ReadLog(t, offset, max)` reads the log. `Counts()` gives the queued, running and ended tasks, and `Waiting`: the running tasks that hold at least one open wait. Take reads only the tasks of its own inbox, and `Counts` reads only the index of its inbox.
 - **Retention.** The server drops an ended task, its result and its log after `Config.Retention` (`DefaultRetention`), and beyond `Config.RetainCount` ended tasks per inbox (`DefaultRetainCount`), oldest first. It checks every `Config.PruneInterval`. It keeps a task that a task which has not ended still waits on, and a task a `Wait` blocks on. The dedup cache does not follow the tasks. A prune keeps the identity and the artifacts of each piece of work that succeeded. An same command reuses them after its source task is gone. `Config.CacheRetention` and `Config.CacheCount` bound the cache on its own, and by default it has no bound. A prune deletes the rows of the tasks it drops. A queued task stays across a start. The next consumer takes it. A named inbox that the process does not open again within `Config.Retention` of its start loses its tasks. Each queued or running task of it ends as cancelled. A later prune drops it as an ended task.
-- **One record per task.** Every accessor (`List`, `Get`, `InboxJobs`, the views, a `*Task`) returns the one record of a task, not a copy. The store changes it in place, so read its fields inside `Server.Read`, except the fixed fields `Job` lists. A function passed to `Read` must not call into the server.
-- **A held task outlives a prune.** A `*Task` that this process handed out points at its record. A prune drops the task from the store, the listings and the database, and deletes its log. `State`, `Wait`, `Details`, `Spec`, `TryResult` and the error a task failed with still read through the handle, until the last holder lets it go. A `*Task` from a `Client` reads by ID. `Server.Task(id)` returns the handle of a task the store still holds, tasks of an earlier process included.
-- **Over the wire.** The ops `inbox.add`, `inbox.bind`, `inbox.unbind`, `inbox.take`, `inbox.started`, `inbox.done`, `inbox.drain`, `inbox.priority`, `inbox.detail`, `inbox.task`, `inbox.tasks`, `inbox.counts` and `inbox.wait` name their inbox. `ClientInbox` gives the same `*Inbox` methods over a `Client`.
+- **One record per task.** Every accessor returns the one record of a task, not a copy. The store changes it in place, so read its fields inside `Server.Read`, except the fixed fields `Job` lists. A function passed to `Read` must not call into the server.
+- **A held task outlives a prune.** A `*Task` that this process handed out points at its record. A prune drops the task from the store, the listings and the database, and deletes its log. A `*Task` from a `Client` reads by ID. `Server.Task(id)` returns the handle of a task the store still holds, tasks of an earlier process included.
+- **Over the wire.** `ClientInbox` gives the same `*Inbox` methods over a `Client`.
 
-`Spec`, `Server.Enqueue` and the `enqueue` op are deprecated. Each adds the task to the default inbox.
+Each adds the task to the default inbox.
 
 ## Durability
 
@@ -387,9 +387,9 @@ stats                        show server counters, CPU use and active controls
 version                      print the version
 ```
 
-`queue` flags: `--name`, `--dep`/`--depends` (repeatable), `--input`, `--output`, `--env`, `--workdir`, `--key`, `--draft`, `--force`, `--wait`, `--shell`. `queue --monitor <kind> --arg name=value [--deadline d]` adds a monitor task instead of a command. `run --monitors <file.xml>` loads the monitor kinds. With no command arguments, `queue` reads one command line from standard input.
+`queue` flags. `queue --monitor <kind> --arg name=value [--deadline d]` adds a monitor task instead of a command. `run --monitors <file.xml>` loads the monitor kinds. With no command arguments, `queue` reads one command line from standard input.
 
-Global flags: `--dir`, `--http`, `--socket`, `--spool`, `--ipc`, `-j`/`--jobs`, `--budget`, `--cost`, `--sample`, `--no-cpu`, `--stats-url`, `--no-http`, `--no-socket`, `--no-spool`. A global flag goes before or after the command. `go-jobserver <command> --help` prints the full flag list for that command.
+Global flags. A global flag goes before or after the command. `go-jobserver <command> --help` prints the full flag list for that command.
 
 ## Build and test
 
@@ -403,10 +403,8 @@ go-toolchain
 
 | path | what lives there |
 | --- | --- |
-| `main.go`, `root.go`, `cmd_*.go` | the command line: cobra, one file per command |
 | `jobserver/job.go` | the job model, states and the dedup identity |
 | `jobserver/journal.go` | the codec of the older journal, which `store_migrate.go` reads once |
-| `jobserver/store.go`, `store_db.go`, `store_mem.go` | the job table, the database, what memory holds, and the log files |
 | `jobserver/scheduler.go` | readiness, blocking, cycles and cache lookup, as pure functions |
 | `jobserver/executor.go` | running a command and hashing what it produced |
 | `jobserver/process_unix.go` | the process group a job runs in, and killing all of it |

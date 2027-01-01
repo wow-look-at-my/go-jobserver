@@ -4,8 +4,6 @@ package jobserver
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,7 +30,7 @@ type inboxCore struct {
 	// consumerName is the name the bound consumer gave to Bind. Each task it takes keeps the name.
 	consumerName string
 	// leasing holds the tasks that wait for admission, admitted the ones a consumer has not taken, and out the checked-out ones.
-	leasing  map[string]context.CancelFunc
+	leasing  map[string]leasingEntry
 	admitted map[string]*grant
 	out      map[string]*grant
 	// held holds the tasks that gave back their lease to a better queued task. offer skips them until Take clears the set.
@@ -45,6 +43,11 @@ type inboxCore struct {
 	// isDefault marks the default inbox. The server's executor runs each task it admits.
 	isDefault bool
 	hooks     inboxHooks
+}
+
+type leasingEntry struct {
+	cancel context.CancelFunc
+	g      *grant
 }
 
 // inboxHooks are the optional parts of an inbox that shape its leases.
@@ -63,13 +66,18 @@ func (c *inboxCore) pending(id string) bool {
 	return leasing || c.admitted[id] != nil || c.out[id] != nil
 }
 
-// withdraw cancels every request for admission. The tasks stay queued, and the next offer asks again.
+// withdraw cancels every request for admission and releases unstarted admitted leases.
+// The tasks stay queued, and the next offer asks again.
 func (c *inboxCore) withdraw() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for id, cancel := range c.leasing {
-		cancel()
+	for id, e := range c.leasing {
+		e.cancel()
 		delete(c.leasing, id)
+	}
+	for id, g := range c.admitted {
+		g.lease.Release()
+		delete(c.admitted, id)
 	}
 }
 
@@ -88,7 +96,7 @@ type grant struct {
 
 func newInboxCore(s *Server, name string, keys *priority.Keys, rank int, run runFunc) *inboxCore {
 	return &inboxCore{s: s, name: name, keys: keys, rank: rank, run: run,
-		leasing: map[string]context.CancelFunc{}, admitted: map[string]*grant{}, out: map[string]*grant{},
+		leasing: map[string]leasingEntry{}, admitted: map[string]*grant{}, out: map[string]*grant{},
 		held: map[string]bool{}, avail: make(chan struct{})}
 }
 
@@ -124,7 +132,7 @@ func (c *inboxCore) offer(j *Job) {
 	})
 	prio, err := c.keys.FromValues(values)
 	if err != nil {
-		c.s.finish(j.ID, StateFailed, -1, err.Error(), nil, 0)
+		c.s.finish(j.ID, StateFailed, -1, err.Error(), nil, -1)
 		return
 	}
 	switch {
@@ -132,7 +140,7 @@ func (c *inboxCore) offer(j *Job) {
 	case c.hooks.leaseFor != nil:
 		shaped, err := c.hooks.leaseFor(j)
 		if err != nil {
-			c.s.finish(j.ID, StateFailed, -1, "the lease request: "+err.Error(), nil, 0)
+			c.s.finish(j.ID, StateFailed, -1, "the lease request: "+err.Error(), nil, -1)
 			return
 		}
 		shaped.ID = j.ID
@@ -145,8 +153,8 @@ func (c *inboxCore) offer(j *Job) {
 		req = shaped
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	c.leasing[j.ID] = cancel
 	g := &grant{id: j.ID, prio: prio, created: j.Created, spec: j.Spec, timeout: j.Timeout}
+	c.leasing[j.ID] = leasingEntry{cancel: cancel, g: g}
 	if c.run == nil && !c.isDefault {
 		c.signal()
 	}
@@ -187,18 +195,16 @@ func (c *inboxCore) acquire(ctx context.Context, g *grant, l *Lease, err error, 
 	if err == nil {
 		l, err = c.s.sched.wait(ctx, l)
 	}
-	if err == nil {
-		notify(QueueState{})
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	cancel, live := c.leasing[g.id]
+	entry, live := c.leasing[g.id]
 	if !live || ctx.Err() != nil {
 		if l != nil {
 			l.Release()
 		}
 		return
 	}
+	cancel := entry.cancel
 	delete(c.leasing, g.id)
 	if err != nil {
 		cancel()
@@ -209,7 +215,7 @@ func (c *inboxCore) acquire(ctx context.Context, g *grant, l *Lease, err error, 
 		case !errors.Is(err, ErrSchedulerClosed):
 			// The scheduler refuses this request every time, such as one naming an undeclared group.
 			c.s.cfg.Logf("go-jobserver: ERROR: inbox %s: admit %s: %v", c.name, g.id, err)
-			c.s.finish(g.id, StateFailed, -1, "admission: "+err.Error(), nil, 0)
+			c.s.finish(g.id, StateFailed, -1, "admission: "+err.Error(), nil, -1)
 		}
 		return
 	}
@@ -220,6 +226,7 @@ func (c *inboxCore) acquire(ctx context.Context, g *grant, l *Lease, err error, 
 		c.s.Wake()
 		return
 	}
+	notify(QueueState{})
 	if c.isDefault {
 		cancel()
 		// dispatch takes the lease. It runs under c.mu, so no tick offers the task again before it shows as running.
@@ -232,7 +239,8 @@ func (c *inboxCore) acquire(ctx context.Context, g *grant, l *Lease, err error, 
 		c.signal()
 		return
 	}
-	if err := c.s.store.Start(g.id); err != nil {
+	started, serr := c.s.store.startIfActive(g.id)
+	if serr != nil || !started {
 		cancel()
 		l.Release()
 		return
@@ -274,11 +282,11 @@ func (c *inboxCore) runTask(ctx context.Context, g *grant) {
 	}
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		c.s.finish(g.id, StateFailed, -1, msgTimedOut, nil, 0)
+		c.s.finish(g.id, StateFailed, -1, msgTimedOut, nil, -1)
 	case ctx.Err() != nil && revoked != "":
-		c.s.finish(g.id, StateFailed, -1, "revoked by the scheduler: "+revoked, nil, 0)
+		c.s.finish(g.id, StateFailed, -1, "revoked by the scheduler: "+revoked, nil, -1)
 	case ctx.Err() != nil:
-		c.s.finish(g.id, StateCancelled, -1, msgCancelled, nil, 0)
+		c.s.finish(g.id, StateCancelled, -1, msgCancelled, nil, -1)
 	default:
 		c.s.settleTask(g.id, result, err)
 	}
@@ -311,6 +319,10 @@ func (c *inboxCore) started(who Consumer, id string, pid int) error {
 // done settles a checked-out task.
 func (c *inboxCore) done(who Consumer, id string, result json.RawMessage, taskErr error) error {
 	c.mu.Lock()
+	if c.closing {
+		c.mu.Unlock()
+		return ErrStopped
+	}
 	g, err := c.checkedOut(who, id)
 	if err != nil {
 		c.mu.Unlock()
@@ -330,6 +342,10 @@ func (c *inboxCore) done(who Consumer, id string, result json.RawMessage, taskEr
 // expire fails a checked-out task whose timeout passed.
 func (c *inboxCore) expire(id string) {
 	c.mu.Lock()
+	if c.closing {
+		c.mu.Unlock()
+		return
+	}
 	g := c.out[id]
 	delete(c.out, id)
 	c.mu.Unlock()
@@ -337,157 +353,8 @@ func (c *inboxCore) expire(id string) {
 		return
 	}
 	c.s.settle(id, g.lease)
-	c.s.finish(id, StateFailed, -1, msgTimedOut, nil, 0)
+	c.s.finish(id, StateFailed, -1, msgTimedOut, nil, -1)
 	c.s.Wake()
-}
-
-// bind attaches a new consumer under name. The one loses every task it held.
-func (c *inboxCore) bind(name string) Consumer {
-	var b [8]byte
-	_, _ = rand.Read(b[:])
-	who := Consumer("c-" + hex.EncodeToString(b[:]))
-	c.mu.Lock()
-	lost := c.dropConsumerLocked()
-	c.consumer, c.consumerName = who, clip(name)
-	c.signal()
-	c.mu.Unlock()
-	c.failLost(lost)
-	c.s.Wake()
-	return who
-}
-
-// unbind detaches a consumer. Its checked-out tasks fail. Its queued tasks stay for the next consumer.
-func (c *inboxCore) unbind(who Consumer) error {
-	c.mu.Lock()
-	if who == "" || c.consumer != who {
-		c.mu.Unlock()
-		return ErrNotConsumer
-	}
-	lost := c.dropConsumerLocked()
-	c.consumer, c.consumerName = "", ""
-	c.signal()
-	c.mu.Unlock()
-	c.failLost(lost)
-	return nil
-}
-
-// dropConsumerLocked gives back every lease the consumer's tasks held, and returns the checked-out ones. Caller holds c.mu.
-func (c *inboxCore) dropConsumerLocked() []*grant {
-	if c.consumer == "" {
-		return nil
-	}
-	clear(c.held)
-	for id, cancel := range c.leasing {
-		cancel()
-		delete(c.leasing, id)
-	}
-	for id, g := range c.admitted {
-		g.lease.Release()
-		delete(c.admitted, id)
-	}
-	var lost []*grant
-	for id, g := range c.out {
-		if g.consumer == c.consumer {
-			lost = append(lost, g)
-			delete(c.out, id)
-		}
-	}
-	return lost
-}
-
-func (c *inboxCore) failLost(lost []*grant) {
-	for _, g := range lost {
-		if g.timer != nil {
-			g.timer.Stop()
-		}
-		c.s.settle(g.id, g.lease)
-		c.s.finish(g.id, StateFailed, -1, msgConsumerGone, nil, 0)
-	}
-	if len(lost) > 0 {
-		c.s.Wake()
-	}
-}
-
-// forget drops a task from every live set, and reports whether a Run call still owns it. A Run call records its own end.
-func (c *inboxCore) forget(id string) (running bool) {
-	c.mu.Lock()
-	delete(c.held, id)
-	if cancel, ok := c.leasing[id]; ok {
-		cancel()
-		delete(c.leasing, id)
-	}
-	if g := c.admitted[id]; g != nil {
-		g.lease.Release()
-		delete(c.admitted, id)
-	}
-	g := c.out[id]
-	if g != nil && c.run != nil {
-		c.mu.Unlock()
-		g.cancel()
-		return true
-	}
-	delete(c.out, id)
-	c.mu.Unlock()
-	if g != nil {
-		if g.timer != nil {
-			g.timer.Stop()
-		}
-		c.s.settle(id, g.lease)
-	}
-	return false
-}
-
-// close lets go of every lease and Run call, and records nothing. The next open of the inbox decides about the tasks.
-func (c *inboxCore) close() {
-	c.mu.Lock()
-	c.closing = true
-	clear(c.held)
-	for id, cancel := range c.leasing {
-		cancel()
-		delete(c.leasing, id)
-	}
-	for id, g := range c.admitted {
-		g.lease.Release()
-		delete(c.admitted, id)
-	}
-	out := make([]*grant, 0, len(c.out))
-	for _, g := range c.out {
-		out = append(out, g)
-	}
-	c.mu.Unlock()
-	for _, g := range out {
-		if c.run != nil {
-			g.cancel()
-			continue
-		}
-		if g.timer != nil {
-			g.timer.Stop()
-		}
-		g.lease.Release()
-	}
-	c.runs.Wait()
-}
-
-// stopAll cancels every task the inbox holds and waits for its Run calls.
-func (c *inboxCore) stopAll() {
-	c.mu.Lock()
-	ids := make([]string, 0, len(c.leasing)+len(c.admitted)+len(c.out))
-	for id := range c.leasing {
-		ids = append(ids, id)
-	}
-	for id := range c.admitted {
-		ids = append(ids, id)
-	}
-	for id := range c.out {
-		ids = append(ids, id)
-	}
-	c.mu.Unlock()
-	for _, id := range ids {
-		if !c.forget(id) {
-			c.s.finishIfLive(id, StateCancelled, msgCancelled)
-		}
-	}
-	c.runs.Wait()
 }
 
 // leaseCtxKey carries the lease a Run call runs under.

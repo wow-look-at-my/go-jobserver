@@ -4,17 +4,20 @@
 
 package jobserver
 
-import "errors"
+import (
+	"io"
+	"time"
+)
 
 // The process controls a host outside the Unix family does not offer through
 // this binary's syscall layer.
 
 func setNiceTo(int, int) error {
-	return errors.New("no setpriority call on this host")
+	return errNoPriority
 }
 
 func processNice(int) (int, error) {
-	return 0, errors.New("no getpriority call on this host")
+	return 0, errNoPriority
 }
 
 func setDarwinBackground(int) (Outcome, string) {
@@ -32,3 +35,10 @@ func freeze(int) (Outcome, string) {
 func thaw(int) (Outcome, string) {
 	return OutcomeNotApplicable, "no process-suspend call on this host"
 }
+
+func stopTest(_ int, stdin io.Closer, _ <-chan struct{}, _ func() error) (bool, string) {
+	_ = stdin.Close()
+	return false, "no process-suspend call on this host"
+}
+
+func aliveFor(int, time.Duration) bool { return true }

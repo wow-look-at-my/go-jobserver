@@ -7,13 +7,14 @@ package jobserver
 import (
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 )
 
 // hostOS names the operating system this binary is running on. The toolchain
 // builds one binary that runs on Linux, macOS and Windows, so a cosmo build
-// asks the host with uname.
-func hostOS() string {
+// asks the host once with uname.
+var hostOS = sync.OnceValue(func() string {
 	var u syscall.Utsname
 	if err := syscall.Uname(&u); err != nil {
 		return runtime.GOOS
@@ -28,7 +29,7 @@ func hostOS() string {
 		return "linux"
 	}
 	return strings.ToLower(name)
-}
+})
 
 // utsField reads a NUL-terminated utsname field.
 func utsField(field []byte) string {

@@ -154,12 +154,15 @@ func waitState(t *testing.T, srv *Server, id string, want State) *Job {
 	for time.Now().Before(deadline) {
 		j, err := srv.Get(id)
 		require.NoError(t, err)
-		if j.State == want {
+		var st State
+		var msg string
+		srv.Read(func() { st, msg = j.State, j.Error })
+		if st == want {
 			return j
 		}
-		if j.State.Terminal() {
+		if st.Terminal() {
 			require.FailNow(t, "job reached the wrong terminal state",
-				"job %s is %s (%s), want %s", id, j.State, j.Error, want)
+				"job %s is %s (%s), want %s", id, st, msg, want)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

@@ -213,16 +213,25 @@ func (ib *Inbox[T, R]) add(spec T, p priority.MultiPriority, trigger string, on 
 
 // OnSuccess adds spec to inbox as a task that waits until t succeeds. It is cancelled when t fails or is cancelled.
 func OnSuccess[T iSpec, R any](t *Task, inbox *Inbox[T, R], spec T, p priority.MultiPriority = priority.MultiPriority{}) (*Task, error) {
+	if t == nil {
+		return nil, fmt.Errorf("%w: OnSuccess needs a task", ErrBadState)
+	}
 	return inbox.add(spec, p, triggerSuccess, t)
 }
 
 // OnFail adds spec to inbox as a task that waits until t fails or is cancelled. It is cancelled when t succeeds.
 func OnFail[T iSpec, R any](t *Task, inbox *Inbox[T, R], spec T, p priority.MultiPriority = priority.MultiPriority{}) (*Task, error) {
+	if t == nil {
+		return nil, fmt.Errorf("%w: OnFail needs a task", ErrBadState)
+	}
 	return inbox.add(spec, p, triggerFail, t)
 }
 
 // OnEnded adds spec to inbox as a task that waits until t ends, whatever its state.
 func OnEnded[T iSpec, R any](t *Task, inbox *Inbox[T, R], spec T, p priority.MultiPriority = priority.MultiPriority{}) (*Task, error) {
+	if t == nil {
+		return nil, fmt.Errorf("%w: OnEnded needs a task", ErrBadState)
+	}
 	return inbox.add(spec, p, triggerEnded, t)
 }
 
@@ -241,7 +250,7 @@ func (ib *Inbox[T, R]) Bind(name string = "") Consumer {
 // Unbind detaches the consumer. Its checked-out tasks fail with "the consumer went away".
 func (ib *Inbox[T, R]) Unbind(c Consumer) error { return ib.b.unbind(c) }
 
-// Take checks out the queued task that sorts first by Compare, then by arrival, with its spec. It waits for that task's admission. A wait of -waits with no limit. A wait of no returns at once.
+// Take checks out the queued task that sorts first by Compare, then by arrival, with its spec. It waits for that task's admission. A wait of -waits with no limit. A wait of zero returns at once.
 // ok is false when no task was ready in time.
 func (ib *Inbox[T, R]) Take(ctx context.Context, c Consumer, wait time.Duration) (*Task, T, bool, error) {
 	var zero T
@@ -251,6 +260,7 @@ func (ib *Inbox[T, R]) Take(ctx context.Context, c Consumer, wait time.Duration)
 	}
 	spec, err := newSpec[T](raw)
 	if err != nil {
+		_ = ib.b.done(c, id, nil, fmt.Errorf("spec does not decode: %w", err))
 		return nil, zero, false, err
 	}
 	return newTask(ib.b, id), spec, true, nil
@@ -286,7 +296,7 @@ func (ib *Inbox[T, R]) Lookup(id string) (*Task, error) {
 	if inbox != ib.name {
 		return nil, fmt.Errorf("%w: %s is a task of inbox %s", ErrNotFound, id, inbox)
 	}
-	return newTask(ib.b, id), nil
+	return newTask(ib.b, j.ID), nil
 }
 
 // Spec returns the spec the task was made from. It is the zero value when the task cannot be read.

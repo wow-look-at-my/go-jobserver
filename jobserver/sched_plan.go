@@ -3,6 +3,7 @@
 package jobserver
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -71,14 +72,14 @@ func (s *Scheduler) planLocked() {
 	}
 
 	s.waiting = s.waiting[:0]
-	positions := map[string]int{}
+	positions := map[[2]string]int{}
 	// Every waiter on one constraint waits behind the same holders. The list is built once and shared read-only.
 	holders := map[[2]string][]string{}
 	for _, w := range queued {
 		s.waiting = append(s.waiting, w.l)
-		positions[w.st.Key]++
-		w.st.Position = positions[w.st.Key]
 		k := [2]string{w.st.Kind, w.st.Key}
+		positions[k]++
+		w.st.Position = positions[k]
 		hs, ok := holders[k]
 		if !ok {
 			hs = s.holderIDsLocked(w.st)
@@ -263,7 +264,9 @@ func (s *Scheduler) orderLocked(now time.Time) []*Lease {
 			if s.batchOpen(l.req.Batch, now) {
 				v = 0
 			}
-			l.order.prio.Set(k, v)
+			if l.order.prio.Get(k) != v {
+				l.order.prio.Set(k, v)
+			}
 		}
 		if _, seen := byKeys[l.order.keys]; !seen {
 			lists = append(lists, l.order.keys)
@@ -329,30 +332,28 @@ func orderOneList(keys *priority.Keys, ls []*Lease) []*Lease {
 
 // cmpHead orders the heads of key lists: lower rank first, then arrival.
 func cmpHead(a, b *Lease) int {
-	if a.order.rank != b.order.rank {
-		if a.order.rank < b.order.rank {
-			return -1
-		}
-		return 1
+	if c := cmp.Compare(a.order.rank, b.order.rank); c != 0 {
+		return c
 	}
 	return cmpSeq(a, b)
 }
 
-// cmpSeq orders leases by arrival: the task's when both carry one, else the lease's.
-func cmpSeq(a, b *Lease) int {
-	if a.order.arrival != 0 && b.order.arrival != 0 && a.order.arrival != b.order.arrival {
-		if a.order.arrival < b.order.arrival {
-			return -1
-		}
-		return 1
+func arrivalOf(l *Lease) int64 {
+	if l.order.arrival != 0 {
+		return l.order.arrival
 	}
-	switch {
-	case a.seq < b.seq:
-		return -1
-	case a.seq > b.seq:
-		return 1
+	if !l.since.IsZero() {
+		return l.since.UnixNano()
 	}
 	return 0
+}
+
+// cmpSeq orders leases by arrival timestamp, breaking ties by enqueue sequence.
+func cmpSeq(a, b *Lease) int {
+	if c := cmp.Compare(arrivalOf(a), arrivalOf(b)); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.seq, b.seq)
 }
 
 // groupBatches keeps ls in arrival order, except that each batch's members

@@ -20,6 +20,10 @@ type hostLoad struct {
 // add records one sample and keeps the last hostLoadWindow.
 func (h *hostLoad) add(cpus, runnable int) {
 	h.cpus = cpus
+	if cpus <= 0 {
+		h.samples = nil
+		return
+	}
 	h.samples = append(h.samples, runnable)
 	if n := len(h.samples); n > hostLoadWindow {
 		h.samples = slices.Clone(h.samples[n-hostLoadWindow:])

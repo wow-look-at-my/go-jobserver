@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -289,4 +290,122 @@ func TestPageHelpers(t *testing.T) {
 	assert.Contains(t, running, "running")
 	done := elapsed(&Job{Started: time.Now().Add(-time.Second), Finished: time.Now()})
 	assert.Contains(t, done, "s")
+}
+
+func TestHTTPPostCrossOriginRejected(t *testing.T) {
+	srv := newTestServer(t, func(c *Config) { c.Runner = &fakeRunner{} })
+	front := httptest.NewServer(srv.Mux())
+	defer front.Close()
+
+	req, err := http.NewRequest(http.MethodPost, front.URL+"/api/jobs", bytes.NewReader([]byte(`["echo","x"]`)))
+	require.NoError(t, err)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.Header.Set("Origin", "https://evil.example")
+	res, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	res.Body.Close()
+	assert.Equal(t, http.StatusForbidden, res.StatusCode)
+}
+
+func TestHTTPInterruptAndValidationRoutes(t *testing.T) {
+	srv := newTestServer(t, func(c *Config) { c.Runner = &fakeRunner{} })
+	front := httptest.NewServer(srv.Mux())
+	defer front.Close()
+
+	// POST /api/interrupt with empty body interrupts all.
+	res, err := http.Post(front.URL+"/api/interrupt", "application/json", nil)
+	require.NoError(t, err)
+	var resp Response
+	require.NoError(t, json.NewDecoder(res.Body).Decode(&resp))
+	res.Body.Close()
+	assert.Equal(t, http.StatusOK, res.StatusCode)
+	assert.True(t, resp.OK)
+
+	// POST /api/interrupt/{id} interrupts one draft job.
+	j, _, err := srv.Enqueue(Spec{Command: []string{"true"}, Draft: true})
+	require.NoError(t, err)
+	res, err = http.Post(front.URL+"/api/interrupt/"+j.ID, "application/json", nil)
+	require.NoError(t, err)
+	res.Body.Close()
+	assert.Equal(t, http.StatusOK, res.StatusCode)
+
+	// Mismatched op on POST /api/<op> is rejected.
+	res, err = http.Post(front.URL+"/api/stats", "application/json", bytes.NewReader([]byte(`{"op":"pause"}`)))
+	require.NoError(t, err)
+	res.Body.Close()
+	assert.Equal(t, http.StatusBadRequest, res.StatusCode)
+
+	res, err = http.Get(front.URL + "/api/jobs/" + j.ID + "/logs?offset=-1")
+	require.NoError(t, err)
+	res.Body.Close()
+	assert.Equal(t, http.StatusBadRequest, res.StatusCode)
+
+	res, err = http.Get(front.URL + "/api/jobs/" + j.ID + "/logs?max=abc")
+	require.NoError(t, err)
+	res.Body.Close()
+	assert.Equal(t, http.StatusBadRequest, res.StatusCode)
+
+	// statusFor maps step and wait errors.
+	assert.Equal(t, http.StatusNotFound, statusFor(Failure(ErrNoStep)))
+	assert.Equal(t, http.StatusConflict, statusFor(Failure(ErrAllOpen)))
+}
+
+func TestDecodeSpecStrictAndCommandString(t *testing.T) {
+	spec, err := decodeSpec([]byte(`{"command":"echo hi","draft":true}`))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"echo", "hi"}, spec.Command)
+	assert.True(t, spec.Draft)
+
+	for _, bad := range []string{`{"command":`, `[1]`, `[]`, `{}`} {
+		_, err := decodeSpec([]byte(bad))
+		assert.Error(t, err, "input %s should fail", bad)
+	}
+}
+
+func TestListenUnixRefusesNonSocketFile(t *testing.T) {
+	path := filepath.Join(shortDir(t), "keep.txt")
+	require.NoError(t, os.WriteFile(path, []byte("precious"), 0o644))
+	ln, err := listenUnix(path)
+	require.Error(t, err)
+	assert.Nil(t, ln)
+	assert.Contains(t, err.Error(), "not a socket")
+	got, rerr := os.ReadFile(path)
+	require.NoError(t, rerr)
+	assert.Equal(t, "precious", string(got))
+}
+
+func TestDialFallsBackToIPCOnStaleSocket(t *testing.T) {
+	dir := shortDir(t)
+	srv := newTestServer(t, func(c *Config) {
+		c.Dir = dir
+		c.UnixSocket = ""
+		c.IPC = true
+		c.IPCName = IPCName(dir)
+		c.Runner = &fakeRunner{}
+	})
+	stale := filepath.Join(dir, "stale.sock")
+	require.NoError(t, os.WriteFile(stale, []byte("not a socket"), 0o600))
+
+	cfg := srv.Config()
+	cfg.UnixSocket = stale
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := Dial(ctx, cfg)
+	require.NoError(t, err)
+	defer c.Close()
+	require.NoError(t, c.Ping(ctx))
+}
+
+func TestInvalidJobIDRejected(t *testing.T) {
+	srv := newTestServer(t, func(c *Config) { c.Runner = &fakeRunner{} })
+	for _, bad := range []string{"../escape", "a/b", "a\\b", "bad\nid"} {
+		_, _, err := srv.Enqueue(Spec{ID: bad, Command: []string{"true"}})
+		assert.ErrorIs(t, err, ErrBadState, "Enqueue %q", bad)
+		_, err = srv.store.ReadLog(bad, 0, 100)
+		assert.ErrorIs(t, err, ErrBadState, "ReadLog %q", bad)
+		_, err = srv.store.LogWriter(bad)
+		assert.ErrorIs(t, err, ErrBadState, "LogWriter %q", bad)
+		err = srv.store.RemoveLog(bad)
+		assert.ErrorIs(t, err, ErrBadState, "RemoveLog %q", bad)
+	}
 }

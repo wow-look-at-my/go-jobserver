@@ -155,9 +155,13 @@ func detailsLocked(j *Job, queue map[string]*QueueState) *TaskDetails {
 	if inbox == "" {
 		inbox = DefaultInboxName
 	}
+	var q *QueueState
+	if !j.State.Terminal() {
+		q = queue[j.ID]
+	}
 	return &TaskDetails{ID: j.ID, Inbox: inbox, Seq: j.Seq, Title: j.Name, Description: j.Description,
 		State: taskStateOf(j.State), Error: j.Error, Consumer: j.Consumer, ConsumerName: j.ConsumerName, Created: j.Created, Started: j.Started,
-		Finished: j.Finished, Attempts: j.Attempts, Steps: slices.Clone(j.Steps), Waits: cloneWaits(j.Waits), Queue: queue[j.ID],
+		Finished: j.Finished, Attempts: j.Attempts, Steps: slices.Clone(j.Steps), Waits: cloneWaits(j.Waits), Queue: q,
 		StepsDropped: j.StepsDropped, WaitsDropped: j.WaitsDropped, Outcome: j.Outcome}
 }
 

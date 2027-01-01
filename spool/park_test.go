@@ -4,6 +4,8 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,4 +119,51 @@ func TestWithBoundsAndSetBoundsKeepABoundOfZero(t *testing.T) {
 	s.SetBounds(0, 99)
 	assert.Equal(t, 3, s.maxEntries)
 	assert.Equal(t, int64(99), s.maxBytes)
+}
+
+func TestParkRejectsNilAndTypedNil(t *testing.T) {
+	s := idle(t, t.TempDir(), &stoppedInbox{}, &lineLog{})
+	_, err := s.Park(nil)
+	assert.Error(t, err)
+	var typedNil *jobserver.CommandSpec
+	_, err = s.Park(typedNil)
+	assert.Error(t, err)
+	n, err := s.Count()
+	require.NoError(t, err)
+	assert.Zero(t, n)
+}
+
+func TestParkEnforcesBoundConcurrently(t *testing.T) {
+	s := idle(t, t.TempDir(), &stoppedInbox{}, &lineLog{})
+	s.SetBounds(3, 0)
+	var okCount, fullCount atomic.Int32
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := s.Park(&jobserver.CommandSpec{Command: []string{"true"}})
+			if err == nil {
+				okCount.Add(1)
+			} else if assert.ErrorIs(t, err, ErrFull) {
+				fullCount.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	assert.Equal(t, int32(3), okCount.Load())
+	assert.Equal(t, int32(9), fullCount.Load())
+	n, err := s.Count()
+	require.NoError(t, err)
+	assert.Equal(t, 3, n)
+}
+
+func TestDecodeLeadingQuoteTextLine(t *testing.T) {
+	s := idle(t, t.TempDir(), &stoppedInbox{}, &lineLog{})
+	v, err := s.decode("quoted.cmd", []byte("\"/bin/echo\" hi\n"))
+	require.NoError(t, err)
+	spec, ok := v.Interface().(*jobserver.CommandSpec)
+	require.True(t, ok)
+	assert.Equal(t, []string{"\"/bin/echo\"", "hi"}, spec.Command)
+	assert.Equal(t, "quoted", spec.Title)
 }

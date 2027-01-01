@@ -144,21 +144,35 @@ func (e *MonitorEnv) Watch(ctx context.Context, spec MonitorSpec, out io.Writer,
 	st := MonitorStatus{WatchingSince: e.now()}
 	data := map[string]any{"arg": stringMap(spec.Args), "var": apidsl.MergeVars(defs.vars, e.Vars)}
 	for {
-		if !spec.Deadline.IsZero() && !e.now().Before(spec.Deadline) {
-			fmt.Fprintf(out, "%s deadline %s passed after %d checks\n", stamp(e.now()), spec.Deadline.UTC().Format(time.RFC3339), st.Checks)
-			return fmt.Errorf("%w (%s)", ErrMonitorDeadline, spec.Deadline.UTC().Format(time.RFC3339))
+		var checkCtx = ctx
+		var stopCheck context.CancelFunc
+		if !spec.Deadline.IsZero() {
+			rem := spec.Deadline.Sub(e.now())
+			if rem <= 0 {
+				fmt.Fprintf(out, "%s deadline %s passed after %d checks\n", stamp(e.now()), spec.Deadline.UTC().Format(time.RFC3339), st.Checks)
+				return fmt.Errorf("%w (%s)", ErrMonitorDeadline, spec.Deadline.UTC().Format(time.RFC3339))
+			}
+			checkCtx, stopCheck = context.WithTimeout(ctx, rem)
 		}
 		// .now is the check's clock in Unix seconds, so a condition can compare against a time argument.
 		data["now"] = e.now().Unix()
 		var r checkResult
 		if k.Shape == "stream" {
-			r = e.stream(ctx, k, data, out, started, &st, report)
+			r = e.stream(checkCtx, k, data, out, started, &st, report)
 		} else {
-			r = e.poll(ctx, k, data, started)
+			r = e.poll(checkCtx, k, data, started)
 			st.Checks++
+		}
+		deadlineHit := stopCheck != nil && checkCtx.Err() != nil && ctx.Err() == nil
+		if stopCheck != nil {
+			stopCheck()
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if deadlineHit {
+			fmt.Fprintf(out, "%s deadline %s passed after %d checks\n", stamp(e.now()), spec.Deadline.UTC().Format(time.RFC3339), st.Checks)
+			return fmt.Errorf("%w (%s)", ErrMonitorDeadline, spec.Deadline.UTC().Format(time.RFC3339))
 		}
 		st.LastCheck = e.now()
 		switch {
@@ -181,7 +195,15 @@ func (e *MonitorEnv) Watch(ctx context.Context, spec MonitorSpec, out io.Writer,
 		if r.err == nil && r.holds {
 			return nil
 		}
-		if !e.sleep(ctx, k.Every) {
+		wait := k.Every
+		if !spec.Deadline.IsZero() {
+			rem := spec.Deadline.Sub(e.now())
+			if rem <= 0 {
+				continue
+			}
+			wait = min(wait, rem)
+		}
+		if !e.sleep(ctx, wait) {
 			return ctx.Err()
 		}
 	}
@@ -234,7 +256,13 @@ func (e *MonitorEnv) requests(ctx context.Context, k *MonitorKind, data map[stri
 			extra[key] = v
 		}
 	}
-	return e.judge(k, withResult(data, extra), fmt.Sprintf("HTTP %v", last["status"]))
+	fallback := "ok"
+	if status, ok := last["status"]; ok {
+		fallback = fmt.Sprintf("HTTP %v", status)
+	} else if errVal, ok := last["error"]; ok {
+		fallback = fmt.Sprintf("error: %v", errVal)
+	}
+	return e.judge(k, withResult(data, extra), fallback)
 }
 
 func (e *MonitorEnv) request(ctx context.Context, r *monitorRequest, data map[string]any) (map[string]any, error) {
@@ -357,13 +385,16 @@ func (e *MonitorEnv) stream(ctx context.Context, k *MonitorKind, data map[string
 	for sc.Scan() {
 		line := sc.Text()
 		st.Checks++
+		now := e.now()
+		data["now"] = now.Unix()
 		r := e.judge(k, withResult(data, map[string]any{"line": line}), clipN(line, 200))
 		if r.err != nil || r.holds {
 			cancel()
 			_ = cmd.Wait()
 			return r
 		}
-		st.LastCheck, st.LastDetail = e.now(), r.detail
+		st.LastCheck, st.LastDetail = now, r.detail
+		st.LastError, st.ErrorsInARow = "", 0
 		if report != nil {
 			report(*st)
 		}

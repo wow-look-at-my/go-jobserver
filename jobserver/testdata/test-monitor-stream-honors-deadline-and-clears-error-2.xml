@@ -1,0 +1,8 @@
+<monitors>
+	<monitor name="recover">
+		<arg name="path" required="true"/>
+		<stream restart="1s"><argv>cat</argv><argv><value name="arg.path"/></argv></stream>
+		<until>{{ eq .line "done" }}</until>
+		<describe><value name="line"/></describe>
+	</monitor>
+</monitors>

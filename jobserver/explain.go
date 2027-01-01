@@ -167,7 +167,11 @@ func (s *Server) waitsOf(j *Job, byID map[string]*Job, in waitInputs) ([]Wait, f
 		case j.Trigger != "" && !dep.State.Terminal():
 			out = append(out, Wait{Kind: WaitDep, ID: d, State: dep.State,
 				Detail: fmt.Sprintf("trigger %s: it runs when %s %s; that task is %s", j.Trigger, jobLabel(dep), triggerWords[j.Trigger], dep.State)})
-		case j.Trigger != "", dep.State.succeeded():
+		case j.Trigger != "" && fired(j.Trigger, dep):
+		case j.Trigger != "":
+			out = append(out, Wait{Kind: WaitDep, ID: d, State: dep.State,
+				Detail: fmt.Sprintf("trigger %s: %s is %s; %s", j.Trigger, jobLabel(dep), dep.State, msgNeverFires)})
+		case dep.State.succeeded():
 		default:
 			out = append(out, Wait{Kind: WaitDep, ID: d, State: dep.State, Detail: fmt.Sprintf("%s is %s", jobLabel(dep), dep.State)})
 		}

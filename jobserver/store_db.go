@@ -27,7 +27,15 @@ func openDB(dir string) (*sql.DB, error) {
 	q.Add("_pragma", "busy_timeout(10000)")
 	q.Add("_pragma", "journal_mode(WAL)")
 	q.Add("_pragma", "synchronous(NORMAL)")
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, dbName)+"?"+q.Encode())
+	dbPath := filepath.ToSlash(filepath.Join(dir, dbName))
+	if abs, err := filepath.Abs(filepath.Join(dir, dbName)); err == nil {
+		dbPath = filepath.ToSlash(abs)
+	}
+	if len(dbPath) >= 2 && dbPath[1] == ':' {
+		dbPath = "/" + dbPath
+	}
+	u := url.URL{Scheme: "file", Path: dbPath, RawQuery: q.Encode()}
+	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return nil, err
 	}

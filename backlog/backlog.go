@@ -146,9 +146,12 @@ func (s *Store) load() error {
 			continue
 		}
 		for name, q := range m {
-			if q == nil {
-				m[name] = &queue{} // a JSON null is an empty queue
+			if q == nil || q.IsEmpty() {
+				delete(m, name)
 			}
+		}
+		if len(m) == 0 {
+			continue
 		}
 		s.ns[ns] = m
 	}
@@ -176,6 +179,14 @@ func (s *Store) Push(ns, name string, items []string) (PushResult, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if len(items) == 0 {
+		depth := 0
+		if q := s.ns[ns][name]; q != nil {
+			depth = q.Len()
+		}
+		return PushResult{Depth: depth}, nil
+	}
 
 	qs, nsExisted := s.ns[ns]
 	if !nsExisted {
@@ -257,24 +268,21 @@ func (s *Store) Take(ns, name string, count int) ([]string, int, error) {
 		return []string{}, 0, nil
 	}
 	taken := q.TakeFront(count)
-
-	if err := s.persist(ns); err != nil {
-		// The take never happened: the taken items go back to the head.
-		back := orderedset.Of(taken...)
-		back.AddSet(*q)
-		qs[name] = &back
-		return nil, 0, err
-	}
 	left := q.Len()
 	if left == 0 {
 		delete(qs, name)
 		if len(qs) == 0 {
 			delete(s.ns, ns)
 		}
-		// The file now describes an empty namespace. A failure here leaves the drained queue on disk as an empty list.
-		if err := s.persist(ns); err != nil {
-			s.log.Error("backlog: persist after drain", "ns", ns, "err", err)
-		}
+	}
+
+	if err := s.persist(ns); err != nil {
+		// The take never happened: the taken items go back to the head.
+		back := orderedset.Of(taken...)
+		back.AddSet(*q)
+		qs[name] = &back
+		s.ns[ns] = qs
+		return nil, 0, err
 	}
 	return taken, left, nil
 }
@@ -306,7 +314,11 @@ func (s *Store) List(ns string) []Stat {
 // renamed over the one. The caller holds the mutex. A crash in the middle
 // never leaves a torn file, because a rename on one filesystem is atomic.
 func (s *Store) persist(ns string) error {
-	data, err := json.MarshalIndent(s.ns[ns], "", "  ")
+	qs := s.ns[ns]
+	if qs == nil {
+		qs = map[string]*queue{}
+	}
+	data, err := json.MarshalIndent(qs, "", "  ")
 	if err != nil {
 		return fmt.Errorf("backlog: marshal namespace %q: %w", ns, err)
 	}

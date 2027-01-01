@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/wow-look-at-my/go-containers/set"
 	"github.com/wow-look-at-my/simple-stats-api/cpusample"
 )
 
@@ -82,14 +83,14 @@ func (g *governor) planBudgetLocked(live []target, reading Reading, budget float
 		rate, ok := g.rates[t.l]
 		if !ok {
 			// A job not measured yet counts at its cost. A job that costs more than the budget runs alone, so it counts at the budget.
-			rate = min(t.l.cost, budget)
+			rate = min(t.l.Cost(), budget)
 		}
 		load += rate
 	}
 	switch {
 	case load > bookable(budget):
 		g.lowSince = time.Time{}
-		return g.planThrottleLocked(live, reading, now)
+		return append(g.planDisabledLocked(live, now), g.planThrottleLocked(live, reading, now)...)
 	case load <= budget:
 		if g.lowSince.IsZero() {
 			g.lowSince = now
@@ -97,10 +98,58 @@ func (g *governor) planBudgetLocked(live []target, reading Reading, budget float
 		if wait := g.sched.cfg.RevertAfter; wait < 0 || now.Sub(g.lowSince) >= wait {
 			return g.planRevertLocked(now)
 		}
+		return g.planDisabledLocked(live, now)
 	default:
 		g.lowSince = time.Time{}
+		return g.planDisabledLocked(live, now)
 	}
-	return nil
+}
+
+// planDisabledLocked reverts active controls whose mechanism is no longer enabled in the lease's policy.
+func (g *governor) planDisabledLocked(live []target, now time.Time) []action {
+	var plan []action
+	for _, t := range live {
+		for _, c := range g.active[t.l] {
+			if !t.req.Policy.settings(c.Mechanism).Enabled && g.mayTryLocked(t.l, controlKey{m: c.Mechanism, pid: c.PID}, now) {
+				plan = append(plan, action{t: t, kind: doRevert, m: c.Mechanism, c: c})
+			}
+		}
+	}
+	return plan
+}
+
+// pruneDeadPIDsLocked drops process controls and retry records for PIDs no longer present in reading.Table.
+func (g *governor) pruneDeadPIDsLocked(reading Reading) {
+	if !reading.OK || len(reading.Table) == 0 {
+		return
+	}
+	alive := set.New[int]()
+	for _, p := range reading.Table {
+		alive.Add(p.PID)
+	}
+	for l, cs := range g.active {
+		var kept []Control
+		for _, c := range cs {
+			if c.PID <= 0 || alive.Contains(c.PID) {
+				kept = append(kept, c)
+			}
+		}
+		if len(kept) == 0 {
+			delete(g.active, l)
+		} else {
+			g.active[l] = kept
+		}
+	}
+	for l, tries := range g.failed {
+		for k := range tries {
+			if k.pid > 0 && !alive.Contains(k.pid) {
+				delete(tries, k)
+			}
+		}
+		if len(tries) == 0 {
+			delete(g.failed, l)
+		}
+	}
 }
 
 // planThrottleLocked plans the enabled mechanisms for the jobs that use more
@@ -108,7 +157,7 @@ func (g *governor) planBudgetLocked(live []target, reading Reading, budget float
 func (g *governor) planThrottleLocked(live []target, reading Reading, now time.Time) []action {
 	var offenders []target
 	for _, t := range live {
-		if rate, ok := g.rates[t.l]; ok && rate > t.l.cost+offenderSlack {
+		if rate, ok := g.rates[t.l]; ok && rate > t.l.Cost()+offenderSlack {
 			offenders = append(offenders, t)
 		}
 	}

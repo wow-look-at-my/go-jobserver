@@ -25,9 +25,10 @@ func newLogsCmd(g *globals) *cobra.Command {
 			}
 			defer cancel()
 			defer c.Close()
+			const chunkSize = 256 << 10
 			var offset int64
 			for {
-				resp, err := c.Logs(ctx, id, offset, 256<<10)
+				resp, err := c.Logs(ctx, id, offset, chunkSize)
 				if err != nil {
 					return err
 				}
@@ -38,12 +39,18 @@ func newLogsCmd(g *globals) *cobra.Command {
 					fmt.Print(resp.Output)
 					offset += int64(len(resp.Output))
 				}
+				if len(resp.Output) >= chunkSize {
+					continue
+				}
 				if !follow {
 					return nil
 				}
 				j, err := c.Get(ctx, id)
 				if err != nil {
 					return err
+				}
+				if !j.OK {
+					return errors.New(j.Error)
 				}
 				if j.Job != nil && j.Job.State.Terminal() && resp.Output == "" {
 					return nil
