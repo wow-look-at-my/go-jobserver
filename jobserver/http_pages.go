@@ -24,6 +24,7 @@ var pages = template.Must(template.New("dashboard.html").Funcs(template.FuncMap{
 	"elapsed": elapsed,
 	"args":    strings.Join,
 	"pct":     func(v float64) string { return strconv.FormatFloat(v, 'f', 2, 64) },
+	"num":     func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) },
 	"secs":    func(v float64) string { return strconv.FormatFloat(v, 'f', 2, 64) + " s" },
 }).ParseFS(dashboardFiles, "dashboard.html"))
 
@@ -81,6 +82,7 @@ const pageLogLimit = 256 << 10
 // pageData is what the dashboard template renders.
 type pageData struct {
 	Stats      Stats
+	Scheduler  SchedulerStatus
 	Jobs       []*Job
 	Job        *Job
 	Output     string
@@ -124,7 +126,7 @@ type GraphRow struct {
 // pageData assembles the dashboard's view of the world. It reads the dependencies of the jobs under the store lock.
 func (s *Server) pageData(*http.Request) pageData {
 	waits, runs := s.explain()
-	data := pageData{Stats: s.Stats(), Jobs: s.List(), Now: time.Now(),
+	data := pageData{Stats: s.Stats(), Scheduler: s.SchedulerStatus(), Jobs: s.List(), Now: time.Now(),
 		Waits: waits, Summary: summarize(runs, waits), Monitors: s.MonitorViews()}
 	s.store.Read(func() {
 		children := Children(data.Jobs)

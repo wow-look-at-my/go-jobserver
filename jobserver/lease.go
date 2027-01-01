@@ -126,11 +126,13 @@ type Lease struct {
 	err    error
 
 	// Planner state, under the scheduler's lock.
-	order   leaseOrder
-	cost    float64
-	started time.Time
-	state   QueueState
-	told    bool
+	order leaseOrder
+	cost  float64
+	// byDefault says the default cost priced the lease. A new default prices it again while it waits.
+	byDefault bool
+	started   time.Time
+	state     QueueState
+	told      bool
 
 	mu         sync.Mutex
 	req        LeaseRequest

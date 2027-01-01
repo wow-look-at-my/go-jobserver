@@ -112,6 +112,8 @@ Every route answers JSON, and `POST /api/<op>` takes the same request envelope t
 | `POST /api/interrupt` | cancel every running job |
 | `POST /api/interrupt/{id}` | cancel one job |
 | `GET /api/stats` | counters for the server |
+| `GET /api/limits` | effective, declared default and override scheduler limits |
+| `POST /api/limits` | update or reset runtime scheduler limits (PATCH and PUT also work) |
 
 A client has several seconds to send its request headers. The client also has a minute to send the whole request, and a couple of minutes of quiet between requests on one connection. A response has no time limit. A slow reader can fetch a large log. The TCP port and the file socket share these limits.
 
@@ -332,7 +334,7 @@ build, err := jobserver.OnSuccess(fetch, server.DefaultInbox(), &jobserver.Comma
 - **Priority.** The `priority.MultiPriorityKey` fields of the inbox type are its keys, in field order. Lower goes first, the first value that differs decides, and arrival breaks a tie. `InboxPriority` orders inboxes against each other. The default inbox's key is `DefaultPriorityKey`, and its tasks go through the same admission.
 - **Triggers.** A trigger that can no longer fire cancels its task. `Server.Task(id)` gives a handle to any task by ID, to trigger on.
 - **Reprioritize.** `SetPriority(t, p)` replaces the priority of a task that is not admitted yet. A task that waits for admission goes back in line at its new place. An admitted task keeps its priority. The call fails with `ErrBadState`.
-- **Shared scheduler.** `Config.Scheduler` hands the server a scheduler the host already admits its own leases through. The tasks then share its slots, groups and CPU budget, and the host closes it. A `Run` method gets its lease from `LeaseFromContext(ctx)`.
+- **Shared scheduler.** `Config.Scheduler` hands the server a scheduler the host already admits its own leases through. The tasks then share its slots, groups and CPU budget, and the host closes it. The server does not save a runtime limit override on a shared scheduler. The host sets it again after a start. A `Run` method gets its lease from `LeaseFromContext(ctx)`.
 - **Lease shaping.** The lease ID stays the task ID, and the inbox's keys still order its tasks. An optional `OnQueue(taskID, QueueState)` method hears where each task waits for admission, then a zero `QueueState` when the task is admitted. It runs under the scheduler's lock. It must not block.
 - **Monitors.** With `Config.Monitors` set, the server opens the `monitor` inbox. `Server.Watch(spec, title)` adds a task that watches a condition, and a dependent task triggers on it. See [docs/monitors.md](docs/monitors.md).
 - **Why.** `Server.Why(id)` says what a task waits on. This covers a trigger or dependency, a monitor's last check, the run cap, a group, CPU, a consumer, a draft or a pause. HTTP serves them.
@@ -383,13 +385,14 @@ depend <id> <dep>...         add dependencies
 pause | resume               stop and start scheduling
 interrupt <id|all>           stop running jobs
 policy [flags] <id>          replace a job's CPU cost and process controls
+limits [flags]               show or update runtime scheduler limits
 stats                        show server counters, CPU use and active controls
 version                      print the version
 ```
 
 `queue` flags. `queue --monitor <kind> --arg name=value [--deadline d]` adds a monitor task instead of a command. `run --monitors <file.xml>` loads the monitor kinds. With no command arguments, `queue` reads one command line from standard input.
 
-Global flags. A global flag goes before or after the command. `go-jobserver <command> --help` prints the full flag list for that command.
+Global flags. A global flag goes before or after the command. `go-jobserver <command> --help` prints the full flag list for that command. Startup flags (`-j`/`--jobs`, `--budget`, `--cost`) set the declared defaults. `go-jobserver limits` (or `POST /api/limits` with a flat JSON body like `{"max_concurrent":6,"budget":44}`) overrides them at runtime and persists the overrides in `tasks.sqlite` until cleared or reset with `--reset` (`{"reset":true}`).
 
 ## Build and test
 

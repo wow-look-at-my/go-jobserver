@@ -9,15 +9,16 @@ import (
 
 // Stats summarizes the job table.
 type Stats struct {
-	Dir      string         `json:"dir"`
-	Paused   bool           `json:"paused"`
-	Uptime   string         `json:"uptime"`
-	Running  int            `json:"running"`
-	Total    int            `json:"total"`
-	ByState  map[string]int `json:"by_state"`
-	PID      int            `json:"pid"`
-	Started  time.Time      `json:"started"`
-	Revision string         `json:"version"`
+	Dir           string         `json:"dir"`
+	Paused        bool           `json:"paused"`
+	Uptime        string         `json:"uptime"`
+	Running       int            `json:"running"`
+	MaxConcurrent int            `json:"max_concurrent"`
+	Total         int            `json:"total"`
+	ByState       map[string]int `json:"by_state"`
+	PID           int            `json:"pid"`
+	Started       time.Time      `json:"started"`
+	Revision      string         `json:"version"`
 	// CPU is what the daemon last measured, and what it did about it.
 	CPU CPUReport `json:"cpu"`
 	// Controls lists the process controls in effect right now.
@@ -30,14 +31,15 @@ type Stats struct {
 func (s *Server) Stats() Stats {
 	byState := s.store.stateCounts()
 	st := Stats{
-		Dir:       s.cfg.Dir,
-		Paused:    s.store.Paused(),
-		Uptime:    time.Since(s.start).Round(time.Second).String(),
-		ByState:   map[string]int{},
-		PID:       os.Getpid(),
-		Started:   s.start,
-		Revision:  Revision,
-		Schedules: s.Schedules(),
+		Dir:           s.cfg.Dir,
+		Paused:        s.store.Paused(),
+		Uptime:        time.Since(s.start).Round(time.Second).String(),
+		MaxConcurrent: s.sched.MaxConcurrent(),
+		ByState:       map[string]int{},
+		PID:           os.Getpid(),
+		Started:       s.start,
+		Revision:      Revision,
+		Schedules:     s.Schedules(),
 	}
 	for state, n := range byState {
 		st.ByState[string(state)] = n

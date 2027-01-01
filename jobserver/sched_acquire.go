@@ -81,7 +81,7 @@ func (s *Scheduler) TryAcquire(req LeaseRequest) (*Lease, bool, error) {
 	if req.Monitor {
 		req.Policy, req.Group, req.Limits = s.monitorPolicy(), "", Limits{}
 	}
-	cost := s.costOf(req)
+	cost, _ := s.priceLocked(req)
 	if _, ok := s.fitLocked(s.planStateLocked(), req, cost); !ok {
 		return nil, false, nil
 	}
@@ -144,24 +144,33 @@ func (s *Scheduler) enqueue(req LeaseRequest, order *leaseOrder, onQueue func(Qu
 	s.seq++
 	l := newLease(s, req, s.seq, s.now().UTC(), onQueue)
 	l.order = *order
-	l.cost = s.costOf(req)
+	l.cost, l.byDefault = s.priceLocked(req)
 	s.waiting = append(s.waiting, l)
 	s.planLocked()
 	return l, nil
 }
 
-// costOf is what a lease is expected to use. What it declared, then what its
-// class measured, then what each fallback class measured, then the default.
+// costOf is what a lease is expected to use, acquiring s.mu.
 func (s *Scheduler) costOf(req LeaseRequest) float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cost, _ := s.priceLocked(req)
+	return cost
+}
+
+// priceLocked is what a lease is expected to use. What it declared, then what its
+// class measured, then what each fallback class measured, then the default.
+// byDefault is true when the default priced it. Caller holds s.mu.
+func (s *Scheduler) priceLocked(req LeaseRequest) (cost float64, byDefault bool) {
 	if req.Policy.Cost > 0 {
-		return req.Policy.Cost
+		return req.Policy.Cost, false
 	}
 	for _, class := range req.classes() {
 		if c, ok := s.classes.cost(class); ok {
-			return c
+			return c, false
 		}
 	}
-	return s.cfg.DefaultCost
+	return s.defaultCostLocked(), true
 }
 
 // classes is the lease's class, then its fallbacks.
@@ -200,7 +209,7 @@ func (s *Scheduler) SetPolicy(id string, policy JobPolicy) bool {
 			}
 			l.mu.Lock()
 			l.req.Policy = policy.clone()
-			next := s.costOf(l.req)
+			next, _ := s.priceLocked(l.req)
 			changed := next != l.cost
 			l.cost = next
 			l.mu.Unlock()

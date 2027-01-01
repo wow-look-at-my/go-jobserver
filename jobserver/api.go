@@ -33,6 +33,7 @@ const (
 	OpWhy          = "why"
 	OpGraph        = "graph"
 	OpScheduler    = "scheduler"
+	OpLimits       = "limits"
 	OpOccupancy    = "occupancy"
 	// OpWatch adds a monitor task, or answers with the unfinished one that watches the same condition.
 	OpWatch = "watch"
@@ -49,6 +50,8 @@ type Request struct {
 	Max    int      `json:"max,omitempty"`
 	// Policy carries a job's CPU cost and process-control settings.
 	Policy *JobPolicy `json:"policy,omitempty"`
+	// Limits carries runtime scheduler limit overrides for OpLimits.
+	Limits *LimitsUpdate `json:"limits,omitempty"`
 	// Monitor and Title are what OpWatch watches and the title of its task.
 	Monitor *MonitorSpec `json:"monitor,omitempty"`
 	Title   string       `json:"title,omitempty"`
@@ -118,7 +121,8 @@ func codeFor(err error) ErrorCode {
 		errors.Is(err, ErrBadState), errors.Is(err, ErrNoCommand), errors.Is(err, ErrBadInbox), errors.Is(err, ErrInboxExists),
 		errors.Is(err, ErrUnknownMonitorKind), errors.Is(err, ErrBadMonitorArgs),
 		errors.Is(err, ErrUnknownPriorityKey), errors.Is(err, ErrBadPriorityValue),
-		errors.Is(err, priority.ErrUnknownKey), errors.Is(err, priority.ErrBadKey):
+		errors.Is(err, priority.ErrUnknownKey), errors.Is(err, priority.ErrBadKey),
+		errors.Is(err, ErrInvalidLimit):
 		return CodeBadRequest
 	default:
 		return CodeInternal
@@ -221,6 +225,17 @@ func (s *Server) HandleContext(ctx context.Context, req Request) Response {
 	case OpStats:
 		st := s.Stats()
 		return Response{OK: true, Stats: &st}
+
+	case OpLimits:
+		if req.Limits == nil {
+			st := s.SchedulerStatus()
+			return Response{OK: true, Scheduler: &st}
+		}
+		st, err := s.UpdateLimits(*req.Limits)
+		if err != nil {
+			return Failure(err)
+		}
+		return Response{OK: true, Scheduler: &st}
 
 	default:
 		if resp, ok := s.handleInbox(ctx, req); ok {

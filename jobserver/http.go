@@ -36,6 +36,10 @@ func (s *Server) Mux() *http.ServeMux {
 	mux.HandleFunc("GET /api/jobs/{id}", s.apiGet)
 	mux.HandleFunc("GET /api/jobs/{id}/logs", s.apiLogs)
 	mux.HandleFunc("GET /api/stats", s.apiStats)
+	mux.HandleFunc("GET /api/limits", s.apiGetLimits)
+	mux.HandleFunc("POST /api/limits", s.apiSetLimits)
+	mux.HandleFunc("PATCH /api/limits", s.apiSetLimits)
+	mux.HandleFunc("PUT /api/limits", s.apiSetLimits)
 	s.viewRoutes(mux)
 	return mux
 }
@@ -219,6 +223,28 @@ func (s *Server) apiLogs(w http.ResponseWriter, r *http.Request) {
 func (s *Server) apiStats(w http.ResponseWriter, r *http.Request) {
 	st := s.Stats()
 	s.writeJSON(w, Response{OK: true, Stats: &st})
+}
+
+// apiGetLimits answers GET /api/limits.
+func (s *Server) apiGetLimits(w http.ResponseWriter, r *http.Request) {
+	st := s.SchedulerStatus()
+	s.writeJSON(w, Response{OK: true, Scheduler: &st})
+}
+
+// apiSetLimits answers POST, PATCH and PUT /api/limits with either a request envelope or a flat LimitsUpdate body.
+func (s *Server) apiSetLimits(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if err != nil {
+		s.writeJSONStatus(w, http.StatusBadRequest, Response{OK: false, Error: err.Error(), Code: CodeBadRequest})
+		return
+	}
+	req, err := decodeLimitsRequest(body)
+	if err != nil {
+		s.writeJSONStatus(w, http.StatusBadRequest, Response{OK: false, Error: err.Error(), Code: CodeBadRequest})
+		return
+	}
+	resp := s.Handle(req)
+	s.writeJSONStatus(w, statusFor(resp), resp)
 }
 
 func readBody(w http.ResponseWriter, r *http.Request) ([]byte, int, error) {

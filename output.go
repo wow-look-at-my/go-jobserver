@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 
 	"github.com/wow-look-at-my/go-jobserver/jobserver"
 )
@@ -37,6 +38,7 @@ func printStats(st *jobserver.Stats) {
 	fmt.Printf("uptime   %s\n", st.Uptime)
 	fmt.Printf("paused   %v\n", st.Paused)
 	fmt.Printf("running  %d\n", st.Running)
+	fmt.Printf("max_jobs %s\n", fmtCap(st.MaxConcurrent))
 	fmt.Printf("total    %d\n", st.Total)
 	printCPU(st.CPU)
 	for _, c := range st.Controls {
@@ -60,6 +62,53 @@ func printStats(st *jobserver.Stats) {
 	for _, state := range states {
 		fmt.Printf("%-10s %d\n", state, st.ByState[state])
 	}
+}
+
+// printLimits reports the scheduler's effective limits, declared defaults and active overrides.
+func printLimits(st *jobserver.SchedulerStatus) {
+	if st.MaxConcurrentOverride != nil {
+		fmt.Printf("max_jobs     %s (default %s, override %s)\n",
+			fmtCap(st.MaxConcurrent), fmtCap(st.MaxConcurrentDeclared), fmtCap(*st.MaxConcurrentOverride))
+	} else {
+		fmt.Printf("max_jobs     %s (default %s)\n", fmtCap(st.MaxConcurrent), fmtCap(st.MaxConcurrentDeclared))
+	}
+	if st.BudgetOverride != nil {
+		fmt.Printf("budget       %s (default %s, override %s)\n",
+			fmtFloat(st.Budget), fmtBudgetDeclared(st.BudgetDeclared), fmtBudgetDeclared(*st.BudgetOverride))
+	} else {
+		fmt.Printf("budget       %s (default %s)\n", fmtFloat(st.Budget), fmtBudgetDeclared(st.BudgetDeclared))
+	}
+	if st.DefaultCostOverride != nil {
+		fmt.Printf("default_cost %s (default %s, override %s)\n",
+			fmtFloat(st.DefaultCost), fmtFloat(st.DefaultCostDeclared), fmtFloat(*st.DefaultCostOverride))
+	} else {
+		fmt.Printf("default_cost %s (default %s)\n", fmtFloat(st.DefaultCost), fmtFloat(st.DefaultCostDeclared))
+	}
+	for _, grp := range st.Groups {
+		if grp.Override != nil {
+			fmt.Printf("group %-6s %d (default %d, override %d)\n", grp.Name, grp.Limit, grp.Declared, *grp.Override)
+		} else {
+			fmt.Printf("group %-6s %d (default %d)\n", grp.Name, grp.Limit, grp.Declared)
+		}
+	}
+}
+
+func fmtCap(n int) string {
+	if n <= 0 {
+		return "unlimited"
+	}
+	return strconv.Itoa(n)
+}
+
+func fmtFloat(v float64) string {
+	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
+func fmtBudgetDeclared(v float64) string {
+	if v <= 0 {
+		return "auto"
+	}
+	return fmtFloat(v)
 }
 
 // printJSON writes a value as indented JSON.

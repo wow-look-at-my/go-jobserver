@@ -4,7 +4,6 @@
 <head>
 <meta charset="utf-8">
 <title>go-jobserver</title>
-<meta http-equiv="refresh" content="2">
 <style>
 :root { color-scheme: dark; }
 * { box-sizing: border-box; }
@@ -21,6 +20,10 @@ header { display: flex; flex-wrap: wrap; gap: 1rem; align-items: baseline; margi
 button { background: #21262d; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px;
   padding: .3rem .7rem; font: inherit; cursor: pointer; }
 button:hover { background: #30363d; }
+.limits { display: inline-flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.limits label { color: #8b949e; display: inline-flex; gap: .25rem; align-items: center; }
+.limits input { width: 4.5rem; background: #010409; color: #e6edf3; border: 1px solid #30363d;
+  border-radius: 6px; padding: .25rem .4rem; font: inherit; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #21262d; vertical-align: top; }
 th { color: #8b949e; font-weight: normal; position: sticky; top: 0; background: #0d1117; }
@@ -48,11 +51,18 @@ th { color: #8b949e; font-weight: normal; position: sticky; top: 0; background: 
   <span class="meta">{{.Stats.Dir}}</span>
   <span class="meta">pid {{.Stats.PID}}</span>
   <span class="meta">up {{.Stats.Uptime}}</span>
-  <span class="meta">{{.Stats.Running}} running / {{.Stats.Total}} jobs</span>
+  <span class="meta">{{.Stats.Running}} running (max_jobs {{if .Scheduler.MaxConcurrent}}{{.Scheduler.MaxConcurrent}}{{else}}unlimited{{end}}) / {{.Stats.Total}} jobs</span>
   <span class="meta">cpu {{pct .Stats.CPU.Measured}}/{{pct .Stats.CPU.Budget}} of {{.Stats.CPU.CPUs}} ({{if .Stats.CPU.HostError}}host load unknown{{else}}host {{pct .Stats.CPU.HostBusy}}{{end}})</span>
   {{if .Stats.CPU.OverBudget}}<span class="badge paused">over budget</span>{{end}}
   {{if .Stats.Paused}}<span class="badge paused">paused</span>{{else}}<span class="badge live">scheduling</span>{{end}}
   <span style="flex:1"></span>
+  <form class="limits" autocomplete="off" onsubmit="applyLimits(event)">
+    <label title="Max concurrent jobs (0 = unlimited, default {{if .Scheduler.MaxConcurrentDeclared}}{{.Scheduler.MaxConcurrentDeclared}}{{else}}unlimited{{end}})">jobs <input id="lim-jobs" name="jobs" type="number" min="0" step="1" value="{{.Scheduler.MaxConcurrent}}"></label>
+    <label title="CPU budget (0 = one per CPU, default {{if .Scheduler.BudgetDeclared}}{{num .Scheduler.BudgetDeclared}}{{else}}auto{{end}})">budget <input id="lim-budget" name="budget" type="number" min="0" step="any" value="{{num .Scheduler.Budget}}"></label>
+    <button type="submit">Apply</button>
+    <button type="button" onclick="resetLimits()">Reset</button>
+    <span id="lim-err" class="err"></span>
+  </form>
   <button onclick="act('pause')">Pause</button>
   <button onclick="act('resume')">Resume</button>
   <button onclick="act('interrupt-all')">Interrupt all</button>
@@ -125,6 +135,51 @@ th { color: #8b949e; font-weight: normal; position: sticky; top: 0; background: 
 function act(op) {
   fetch('/api/' + op, {method: 'POST'}).then(function () { location.reload(); });
 }
+function postLimits(body) {
+  var errEl = document.getElementById('lim-err');
+  errEl.textContent = '';
+  fetch('/api/limits', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body)
+  }).then(function (res) {
+    return res.json().then(function (data) {
+      if (!res.ok || !data.ok) {
+        errEl.textContent = (data && data.error) || res.statusText;
+        return;
+      }
+      location.reload();
+    });
+  }).catch(function (err) {
+    errEl.textContent = err.message;
+  });
+}
+// An edited field holds a value the server did not render. Only an edited field becomes an override.
+function edited(id) {
+  var el = document.getElementById(id);
+  var v = el.value.trim();
+  return v !== '' && v !== el.defaultValue ? v : null;
+}
+function applyLimits(ev) {
+  ev.preventDefault();
+  var body = {};
+  var jv = edited('lim-jobs');
+  var bv = edited('lim-budget');
+  if (jv !== null) body.max_concurrent = parseInt(jv, 10);
+  if (bv !== null) body.budget = parseFloat(bv);
+  if (jv === null && bv === null) return;
+  postLimits(body);
+}
+function resetLimits() {
+  postLimits({reset: true});
+}
+// A reload drops an edit, so the page waits while a field has the focus or holds an edit.
+setInterval(function () {
+  var el = document.activeElement;
+  if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) return;
+  if (edited('lim-jobs') !== null || edited('lim-budget') !== null) return;
+  location.reload();
+}, 2000);
 </script>
 </body>
 </html>

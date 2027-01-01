@@ -89,7 +89,9 @@ golang.org/x/crypto v0.0.0-20190308221718-c2843e01d9a2/go.mod h1:djNgcEr1/C05ACk
 golang.org/x/crypto v0.0.0-20210921155107-089bfa567519/go.mod git:089bfa5675191fd96a44247682f76ebca03d7916
 golang.org/x/crypto v0.3.0/go.mod git:0ec7e8322c090be3a94a90823b9ae085541f5f1e
 golang.org/x/crypto v0.52.0 git:a1c0d9929856c8aba2b31f079340f00578eda803
+golang.org/x/crypto v0.52.0 h1:RMs7fP2rXdep0CftQlK8Uf+kibLm7qkCcradZWYz988=
 golang.org/x/crypto v0.52.0/go.mod git:a1c0d9929856c8aba2b31f079340f00578eda803
+golang.org/x/crypto v0.52.0/go.mod h1:1QgfPxDqh0T2M/elOJtp9RvuR95kVjir0e6/BvEmGbc=
 golang.org/x/mod v0.6.0-dev.0.20220419223038-86c51ed26bb4/go.mod git:86c51ed26bb44749b7d60a57bab0e7524656fe8a
 golang.org/x/mod v0.37.0 h1:vF1DjpVEshcIqoEaauuHebaLk1O1forxjxBaVn884JQ=
 golang.org/x/mod v0.37.0/go.mod h1:m8S8VeM9r4dzDwjrKO0a1sZP3YjeMamRRlD+fmR2Q/0=
@@ -102,7 +104,9 @@ golang.org/x/sync v0.0.0-20190423024810-112230192c58/go.mod git:112230192c580c35
 golang.org/x/sync v0.0.0-20190423024810-112230192c58/go.mod h1:RxMgew5VJxzue5/jJTE5uejpjVlOe/izrB70Jof72aM=
 golang.org/x/sync v0.0.0-20220722155255-886fb9371eb4/go.mod git:886fb9371eb4b47af10bff9c8025a8c9e1554b92
 golang.org/x/sync v0.21.0 git:5071ed6a9f1617117556b66384f765c934de3698
+golang.org/x/sync v0.21.0 h1:HLII4xRRTtCRkxYp4HNFF0Js/Og6q2i++KXbg0gHCwM=
 golang.org/x/sync v0.21.0/go.mod git:5071ed6a9f1617117556b66384f765c934de3698
+golang.org/x/sync v0.21.0/go.mod h1:9xrNwdLfx4jkKbNva9FpL6vEN7evnE43NNNJQ2LF3+0=
 golang.org/x/sys v0.0.0-20190215142949-d0b11bdaac8a/go.mod git:d0b11bdaac8adb652bff00e49bcacf992835621a
 golang.org/x/sys v0.0.0-20190215142949-d0b11bdaac8a/go.mod h1:STP8DvDyc/dI5b8T5hshtkjS+E42TnysNCUPdjciGhY=
 golang.org/x/sys v0.0.0-20201119102817-f84b799fce68/go.mod git:f84b799fce68db3cb46a8f6f819c1e56377181df
