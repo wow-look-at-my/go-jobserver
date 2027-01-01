@@ -392,9 +392,7 @@ version                      print the version
 
 `queue` flags. `queue --monitor <kind> --arg name=value [--deadline d]` adds a monitor task instead of a command. `run --monitors <file.xml>` loads the monitor kinds. With no command arguments, `queue` reads one command line from standard input.
 
-Global flags. A global flag goes before or after the command. `go-jobserver <command> --help` prints the full flag list for that command.
-
-Startup flags (`-j`/`--jobs`, `--budget`, `--cost`) set the declared defaults. `go-jobserver limits` (or `POST /api/limits` with a flat JSON body like `{"max_concurrent":6,"budget":44}`) overrides them at runtime and persists the overrides in `tasks.sqlite` until cleared or reset with `--reset` (`{"reset":true}`).
+Global flags. A global flag goes before or after the command. `go-jobserver <command> --help` prints the full flag list for that command. Startup flags (`-j`/`--jobs`, `--budget`, `--cost`) set the declared defaults. `go-jobserver limits` (or `POST /api/limits` with a flat JSON body like `{"max_concurrent":6,"budget":44}`) overrides them at runtime and persists the overrides in `tasks.sqlite` until cleared or reset with `--reset` (`{"reset":true}`).
 
 ## Build and test
 

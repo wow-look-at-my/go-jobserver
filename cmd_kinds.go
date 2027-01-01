@@ -21,7 +21,7 @@ func newKindsCmd(g *globals) *cobra.Command {
 		Short: "List the monitor kinds the daemon knows",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			resp, err := call(g, jobserver.Request{Op: jobserver.OpKinds})
+			resp, err := do(g, jobserver.Request{Op: jobserver.OpKinds})
 			if err != nil {
 				return err
 			}

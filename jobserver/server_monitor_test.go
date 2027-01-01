@@ -90,9 +90,13 @@ func TestAMonitorGatesATaskWithoutASlot(t *testing.T) {
 
 	monitors := srv.Monitors()
 	require.Len(t, monitors, 1)
-	require.NotNil(t, monitors[0].MonitorStatus, "a running monitor carries its last status")
-	assert.Positive(t, monitors[0].MonitorStatus.Checks)
-	sum := Summary(srv.List(), srv.Explain())
+	var ms *MonitorStatus
+	srv.Read(func() { ms = monitors[0].MonitorStatus })
+	require.NotNil(t, ms, "a running monitor carries its last status")
+	assert.Positive(t, ms.Checks)
+	jobs, waits := srv.List(), srv.Explain()
+	var sum string
+	srv.Read(func() { sum = Summary(jobs, waits) })
 	assert.Equal(t, "1 running, 1 monitor watching; 1 waits on 1 monitor", sum)
 
 	st := srv.SchedulerStatus()
@@ -164,7 +168,16 @@ func TestARestartResumesAMonitor(t *testing.T) {
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
 		j, err := srv.Get(mon.ID)
-		return err == nil && j.MonitorStatus != nil && j.MonitorStatus.Checks > 0
+		if err != nil {
+			return false
+		}
+		var checks int
+		srv.Read(func() {
+			if j.MonitorStatus != nil {
+				checks = j.MonitorStatus.Checks
+			}
+		})
+		return checks > 0
 	}, 5*time.Second, 5*time.Millisecond)
 	require.NoError(t, srv.Close())
 
@@ -217,7 +230,10 @@ func TestANamedTaskQueuedOnTheSchedulerSaysSo(t *testing.T) {
 		require.NoError(t, err)
 		return len(ws) == 1 && ws[0].Kind == WaitCap && strings.Contains(ws[0].Detail, "run cap")
 	}, 5*time.Second, 5*time.Millisecond)
-	assert.Equal(t, "1 running, 0 monitors watching; 1 waits for the run cap", Summary(srv.List(), srv.Explain()))
+	jobs, waits := srv.List(), srv.Explain()
+	var sum string
+	srv.Read(func() { sum = Summary(jobs, waits) })
+	assert.Equal(t, "1 running, 0 monitors watching; 1 waits for the run cap", sum)
 
 	close(hold)
 	require.Nil(t, waitTask(t, task))
@@ -345,8 +361,10 @@ func TestWhyNamesEveryWaitKind(t *testing.T) {
 	w = why(enqueue(Spec{ID: "queued", Command: []string{"x"}}))
 	assert.Equal(t, WaitCap, w.Kind)
 	assert.Contains(t, w.Detail, "run cap")
-	assert.Equal(t, "1 running, 0 monitors watching; 2 wait on unfinished tasks, 1 waits for the run cap, 1 waits for a consumer, 1 waits as drafts",
-		Summary(srv.List(), srv.Explain()))
+	jobs, waits := srv.List(), srv.Explain()
+	var sum string
+	srv.Read(func() { sum = Summary(jobs, waits) })
+	assert.Equal(t, "1 running, 0 monitors watching; 2 wait on unfinished tasks, 1 waits for the run cap, 1 waits for a consumer, 1 waits as drafts", sum)
 
 	require.NoError(t, srv.Pause())
 	w = why("queued")

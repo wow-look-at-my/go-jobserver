@@ -18,7 +18,7 @@ func newWhyCmd(g *globals) *cobra.Command {
 		Short: "Say what a job waits on",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			resp, err := call(g, jobserver.Request{Op: jobserver.OpWhy, ID: args[0]})
+			resp, err := do(g, jobserver.Request{Op: jobserver.OpWhy, ID: args[0]})
 			if err != nil {
 				return err
 			}

@@ -36,13 +36,25 @@ func (c *inboxCore) setPriority(id string, values map[string]int) error {
 	if err := c.s.store.SetPriority(id, values); err != nil {
 		return err
 	}
-	cancel, ok := c.leasing[id]
-	if !ok || c.s.sched.reorder(id, prio) {
+	wasHeld := c.held[id]
+	delete(c.held, id)
+	if c.run == nil && !c.isDefault {
+		c.signal()
+	}
+	e, ok := c.leasing[id]
+	if !ok {
+		if wasHeld {
+			c.s.Wake()
+		}
+		return nil
+	}
+	e.g.prio = prio
+	if c.s.sched.reorder(id, prio) {
 		return nil
 	}
 	// The lease is not in the queue yet, so its order is still the one. Offer the task again.
 	delete(c.leasing, id)
-	cancel()
+	e.cancel()
 	c.s.Wake()
 	return nil
 }

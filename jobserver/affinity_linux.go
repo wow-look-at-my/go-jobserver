@@ -5,11 +5,15 @@
 package jobserver
 
 import (
+	"math/bits"
 	"syscall"
 	"unsafe"
 )
 
-const affinityMaskWords = 16
+const (
+	affinityMaskWords = 16
+	affinityWordBits  = bits.UintSize
+)
 
 // affinityHere reports whether this host may carry the Linux CPU mask calls.
 // One cosmo binary carries them onto every host it runs on.
@@ -29,10 +33,10 @@ func setAffinitySyscall(pid int, cpus []int) error {
 	}
 	var mask [affinityMaskWords]uintptr
 	for _, c := range cpus {
-		if c < 0 || c >= affinityMaskWords*64 {
+		if c < 0 || c >= affinityMaskWords*affinityWordBits {
 			return syscall.EINVAL
 		}
-		mask[c/64] |= 1 << uint(c%64)
+		mask[c/affinityWordBits] |= 1 << uint(c%affinityWordBits)
 	}
 	return affinityCall(pid, &mask)
 }
@@ -46,11 +50,11 @@ func clearAffinitySyscall(pid, cpus int) error {
 	if cpus <= 0 {
 		cpus = 1
 	}
-	if cpus > affinityMaskWords*64 {
-		cpus = affinityMaskWords * 64
+	if cpus > affinityMaskWords*affinityWordBits {
+		cpus = affinityMaskWords * affinityWordBits
 	}
 	for c := 0; c < cpus; c++ {
-		mask[c/64] |= 1 << uint(c%64)
+		mask[c/affinityWordBits] |= 1 << uint(c%affinityWordBits)
 	}
 	return affinityCall(pid, &mask)
 }
@@ -67,10 +71,10 @@ func getAffinitySyscall(pid int) ([]int, error) {
 		return nil, errno
 	}
 	var out []int
-	for word, bits := range mask {
-		for bit := 0; bit < 64; bit++ {
-			if bits&(1<<uint(bit)) != 0 {
-				out = append(out, word*64+bit)
+	for word, w := range mask {
+		for bit := 0; bit < affinityWordBits; bit++ {
+			if w&(1<<uint(bit)) != 0 {
+				out = append(out, word*affinityWordBits+bit)
 			}
 		}
 	}

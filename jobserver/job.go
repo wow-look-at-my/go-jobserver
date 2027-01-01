@@ -189,6 +189,20 @@ var (
 // CanonicalID normalizes a caller-supplied job ID.
 func CanonicalID(id string) string { return strings.TrimSpace(id) }
 
+// validID reports whether id is safe as a task identifier and log filename component.
+func validID(id string) bool {
+	if id == "" || id == "." || id == ".." || len(id) > maxTaskTitleLen {
+		return false
+	}
+	for i := range len(id) {
+		c := id[i]
+		if c == '/' || c == '\\' || c < 0x20 || c == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // NewID returns an unused job ID of the shape "j-<12 hex>". taken reports
 // which IDs are in use, so the caller's store decides uniqueness.
 func NewID(taken func(string) bool) string {

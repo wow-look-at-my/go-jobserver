@@ -96,7 +96,7 @@ th { color: #8b949e; font-weight: normal; position: sticky; top: 0; background: 
       <td><a href="/job/{{.Job.ID}}">{{.Job.ID}}</a></td>
       <td><span class="chip s-{{.Job.State}}">{{.Job.State}}</span></td>
       <td class="deps">{{.Depth}}</td>
-      <td class="cmd">{{args .Job.Command " "}}</td>
+      <td class="cmd">{{if .Job.Command}}{{args .Job.Command " "}}{{else if .Job.Monitor}}[{{.Job.Monitor.Key}}]{{else if .Job.Inbox}}[{{.Job.Inbox}}] {{.Job.Name}}{{else}}{{.Job.Name}}{{end}}</td>
       <td class="deps">{{args .Job.Deps " "}}</td>
       <td class="deps">{{range index $.Waits .Job.ID}}{{.Detail}}<br>{{end}}</td>
       <td class="deps">{{short .Job.Started}}</td>
@@ -207,7 +207,9 @@ dd { margin: 0; }
 <dl>
   <dt>state</dt><dd>{{.Job.State}}</dd>
   {{- if .Job.Name}}<dt>name</dt><dd>{{.Job.Name}}</dd>{{end}}
-  <dt>command</dt><dd>{{args .Job.Command " "}}</dd>
+  {{- if .Job.Command}}<dt>command</dt><dd>{{args .Job.Command " "}}</dd>
+  {{- else if .Job.Monitor}}<dt>monitor</dt><dd>{{.Job.Monitor.Key}}</dd>
+  {{- else if .Job.Inbox}}<dt>inbox</dt><dd>{{.Job.Inbox}}</dd>{{end}}
   {{- if .Job.Dir}}<dt>dir</dt><dd>{{.Job.Dir}}</dd>{{end}}
   {{- if .Job.Deps}}<dt>deps</dt><dd>{{args .Job.Deps " "}}</dd>{{end}}
   {{- if .Job.Inputs}}<dt>inputs</dt><dd>{{args .Job.Inputs " "}}</dd>{{end}}
@@ -215,7 +217,7 @@ dd { margin: 0; }
   {{- if .Job.Identity}}<dt>identity</dt><dd>{{.Job.Identity}}</dd>{{end}}
   {{- if .Job.CacheOf}}<dt>reused</dt><dd><a href="/job/{{.Job.CacheOf}}">{{.Job.CacheOf}}</a></dd>{{end}}
   <dt>attempts</dt><dd>{{.Job.Attempts}}</dd>
-  <dt>exit</dt><dd>{{.Job.ExitCode}}</dd>
+  {{- if .Job.State.Terminal}}<dt>exit</dt><dd>{{.Job.ExitCode}}</dd>{{end}}
   {{- if .Job.Error}}<dt>error</dt><dd>{{.Job.Error}}</dd>{{end}}
   <dt>log</dt><dd>{{.Job.LogBytes}} bytes</dd>
   {{- if .Job.Policy.Cost}}<dt>cpu cost</dt><dd>{{pct .Job.Policy.Cost}}</dd>{{end}}

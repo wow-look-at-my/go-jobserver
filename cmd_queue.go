@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -98,6 +99,9 @@ func (m monitorFlags) spec() (jobserver.MonitorSpec, error) {
 		}
 		out.Args[k] = v
 	}
+	if m.deadline < 0 {
+		return out, fmt.Errorf("--deadline must not be negative: %s", m.deadline)
+	}
 	if m.deadline > 0 {
 		out.Deadline = time.Now().Add(m.deadline)
 	}
@@ -106,7 +110,7 @@ func (m monitorFlags) spec() (jobserver.MonitorSpec, error) {
 
 // watch adds a monitor task and prints its id. A monitor that already watches the condition answers instead.
 func watch(g *globals, m jobserver.MonitorSpec, title string, wait bool) error {
-	resp, err := call(g, jobserver.Request{Op: jobserver.OpWatch, Monitor: &m, Title: title})
+	resp, err := do(g, jobserver.Request{Op: jobserver.OpWatch, Monitor: &m, Title: title})
 	if err != nil {
 		return err
 	}
@@ -188,6 +192,8 @@ func (l *listFlag) Set(v string) error {
 
 func (l *listFlag) Type() string { return "string" }
 
+const maxCommandLine = 1 << 16
+
 // readCommandLine reads one command line from stdin.
 func readCommandLine(f *os.File) (string, error) {
 	info, err := f.Stat()
@@ -197,14 +203,12 @@ func readCommandLine(f *os.File) (string, error) {
 	if info.Mode()&os.ModeCharDevice != 0 {
 		return "", nil
 	}
-	buf := make([]byte, 0, 1024)
-	tmp := make([]byte, 512)
-	for {
-		n, err := f.Read(tmp)
-		buf = append(buf, tmp[:n]...)
-		if err != nil || len(buf) > 1<<16 {
-			break
-		}
+	buf, err := io.ReadAll(io.LimitReader(f, maxCommandLine+1))
+	if err != nil {
+		return "", err
+	}
+	if len(buf) > maxCommandLine {
+		return "", fmt.Errorf("command line from stdin exceeds %d bytes", maxCommandLine)
 	}
 	return strings.TrimSpace(string(buf)), nil
 }

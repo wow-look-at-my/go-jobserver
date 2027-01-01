@@ -46,9 +46,9 @@ func (s *Server) Stats() Stats {
 		st.Total += n
 	}
 	s.mu.Lock()
-	st.Running = len(s.running)
+	st.Running = max(len(s.running), byState[StateRunning])
 	s.mu.Unlock()
-	if s.cfg.DisableCPU {
+	if s.cfg.DisableCPU || s.sched.cfg.DisableCPU {
 		st.CPU = CPUReport{Budget: s.sched.Budget(), CPUs: s.cfg.cpuCount(), Note: "cpu sampling is off"}
 		return st
 	}

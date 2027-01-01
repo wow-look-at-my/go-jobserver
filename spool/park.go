@@ -17,14 +17,23 @@ import (
 // Park writes spec to the spool as a JSON file, through a temporary file and a rename. It returns the file name.
 // The spec must have the type the inbox's AddTask takes. A spool at a bound refuses with ErrFull.
 func (s *Spool) Park(spec any) (string, error) {
-	t := reflect.TypeOf(spec)
+	if spec == nil {
+		return "", fmt.Errorf("spool: Park takes %v, not nil", s.specType)
+	}
+	rv := reflect.ValueOf(spec)
+	t := rv.Type()
 	if t != s.specType && !(s.specType.Kind() == reflect.Pointer && t == s.specType.Elem()) {
 		return "", fmt.Errorf("spool: Park takes %v, not %v", s.specType, t)
+	}
+	if rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return "", fmt.Errorf("spool: Park takes a non-nil %v", s.specType)
 	}
 	data, err := json.Marshal(spec)
 	if err != nil {
 		return "", fmt.Errorf("spool: %w", err)
 	}
+	s.parkMu.Lock()
+	defer s.parkMu.Unlock()
 	list, err := s.entries()
 	if err != nil {
 		return "", err
@@ -47,6 +56,11 @@ func (s *Spool) Park(spec any) (string, error) {
 	}
 	tmpName := tmp.Name()
 	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return "", fmt.Errorf("spool: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
 		tmp.Close()
 		os.Remove(tmpName)
 		return "", fmt.Errorf("spool: %w", err)

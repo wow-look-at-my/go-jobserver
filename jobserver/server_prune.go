@@ -34,10 +34,10 @@ func (s *Server) endOrphans(now time.Time) {
 		return
 	}
 	ended := false
-	// s.mu stays held, so an inbox cannot open while its tasks end.
-	s.mu.Lock()
+	// inboxOpenMu serializes orphan cleanup with openInbox without holding s.mu across store writes.
+	s.inboxOpenMu.Lock()
 	for _, key := range s.store.liveInboxes() {
-		if key == "" || s.inboxes[key] != nil {
+		if key == "" || s.inbox(key) != nil {
 			continue
 		}
 		for _, t := range s.store.liveIn(key) {
@@ -45,7 +45,7 @@ func (s *Server) endOrphans(now time.Time) {
 			ended = true
 		}
 	}
-	s.mu.Unlock()
+	s.inboxOpenMu.Unlock()
 	if ended {
 		s.Wake()
 	}

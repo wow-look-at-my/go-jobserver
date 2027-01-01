@@ -120,15 +120,36 @@ func (s *Server) backendFor(req Request) (inboxBackend, error) {
 }
 
 // handleInbox runs an inbox op. ok is false for an op that is not one.
-func (s *Server) handleInbox(req Request) (Response, bool) {
+func (s *Server) handleInbox(ctx context.Context, req Request) (Response, bool) {
 	switch req.Op {
 	case OpInboxAdd, OpInboxBind, OpInboxUnbind, OpInboxTake, OpInboxDone, OpInboxStarted, OpInboxDrain,
-		OpInboxPriority, OpInboxDetail, OpInboxTask, OpInboxTasks, OpInboxCounts:
+		OpInboxPriority, OpInboxDetail:
+	case OpInboxTask:
+		if req.Inbox == "" {
+			return Failure(fmt.Errorf("%w: %q", ErrInboxExists, req.Inbox)), true
+		}
+		d, err := s.taskDetails(req.Inbox, req.ID)
+		if err != nil {
+			return Failure(err), true
+		}
+		return Response{OK: true, TaskResponse: TaskResponse{Details: d}}, true
+	case OpInboxTasks:
+		if req.Inbox == "" {
+			return Failure(fmt.Errorf("%w: %q", ErrInboxExists, req.Inbox)), true
+		}
+		page := s.taskPage(req.Inbox, req.Since)
+		return Response{OK: true, TaskResponse: TaskResponse{Page: &page}}, true
+	case OpInboxCounts:
+		if req.Inbox == "" {
+			return Failure(fmt.Errorf("%w: %q", ErrInboxExists, req.Inbox)), true
+		}
+		c := s.store.Counts(req.Inbox)
+		return Response{OK: true, TaskResponse: TaskResponse{Counts: &c}}, true
 	case OpInboxWait:
-		ctx, cancel := context.WithTimeout(context.Background(), remoteTakeCap)
+		waitCtx, cancel := context.WithTimeout(ctx, remoteTakeCap)
 		defer cancel()
-		j, err := s.waitJob(ctx, req.ID)
-		if errors.Is(err, context.DeadlineExceeded) {
+		j, err := s.waitJob(waitCtx, req.ID)
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 			return Response{OK: true}, true
 		}
 		if err != nil {
@@ -177,24 +198,6 @@ func (s *Server) handleInbox(req Request) (Response, bool) {
 			return Failure(err), true
 		}
 		return Response{OK: true, TaskResponse: TaskResponse{Ref: ref}}, true
-	case OpInboxTask:
-		d, err := b.details(req.ID)
-		if err != nil {
-			return Failure(err), true
-		}
-		return Response{OK: true, TaskResponse: TaskResponse{Details: d}}, true
-	case OpInboxTasks:
-		page, err := b.tasks(req.Since)
-		if err != nil {
-			return Failure(err), true
-		}
-		return Response{OK: true, TaskResponse: TaskResponse{Page: &page}}, true
-	case OpInboxCounts:
-		c, err := b.counts()
-		if err != nil {
-			return Failure(err), true
-		}
-		return Response{OK: true, TaskResponse: TaskResponse{Counts: &c}}, true
 	case OpInboxDone:
 		var taskErr error
 		if req.TaskError != "" {
@@ -206,7 +209,7 @@ func (s *Server) handleInbox(req Request) (Response, bool) {
 		if req.WaitMS < 0 {
 			wait = remoteTakeCap
 		}
-		id, spec, ok, err := b.take(context.Background(), who, wait)
+		id, spec, ok, err := b.take(ctx, who, wait)
 		if err != nil {
 			return Failure(err), true
 		}
@@ -294,7 +297,18 @@ func (b clientInbox) take(ctx context.Context, who Consumer, wait time.Duration)
 		if wait >= 0 {
 			round = min(round, max(time.Until(end), 0))
 		}
-		req := Request{Op: OpInboxTake, TaskRequest: TaskRequest{Inbox: b.name, Keys: b.keys, Consumer: string(who), WaitMS: round.Milliseconds()}}
+		if dl, ok := ctx.Deadline(); ok {
+			rem := time.Until(dl)
+			if rem <= 0 {
+				return "", nil, false, context.DeadlineExceeded
+			}
+			round = min(round, rem)
+		}
+		waitMS := round.Milliseconds()
+		if round > 0 && waitMS == 0 {
+			waitMS = 1
+		}
+		req := Request{Op: OpInboxTake, TaskRequest: TaskRequest{Inbox: b.name, Keys: b.keys, Consumer: string(who), WaitMS: waitMS}}
 		resp, err := b.c.Do(ctx, req)
 		if err != nil {
 			return "", nil, false, err

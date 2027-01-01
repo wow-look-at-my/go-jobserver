@@ -156,7 +156,7 @@ type Lease struct {
 }
 
 func newLease(s *Scheduler, req LeaseRequest, seq uint64, since time.Time, notify func(QueueState)) *Lease {
-	req.Policy = req.Policy.clone()
+	req.Policy = req.Policy.normalize().clone()
 	return &Lease{
 		sched: s, seq: seq, since: since, notify: notify,
 		ready: make(chan struct{}), revoked: make(chan struct{}), req: req,
@@ -173,7 +173,11 @@ func (l *Lease) fail(err error) {
 func (l *Lease) ID() string { return l.req.ID }
 
 // Cost is the CPU cost the lease was admitted at.
-func (l *Lease) Cost() float64 { return l.cost }
+func (l *Lease) Cost() float64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.cost
+}
 
 // AttachProcess names the process at the head of the work's process tree. The
 // governor measures and controls that tree.

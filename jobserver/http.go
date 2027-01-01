@@ -1,14 +1,12 @@
-// pages is parsed once; a parse failure is a build-time mistake, so it panics at first use rather than serving a broken page.
+// HTTP routes, listeners, and JSON API handlers.
 
 package jobserver
 
 import (
 	"bytes"
-	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html/template"
 	"io"
 	"net"
 	"net/http"
@@ -20,29 +18,21 @@ import (
 	"time"
 )
 
-//go:embed dashboard.html
-var dashboardFiles embed.FS
-
-// pages is parsed once; a parse failure is a build-time mistake, so it panics
-// at first use rather than serving a broken page.
-var pages = template.Must(template.New("dashboard.html").Funcs(template.FuncMap{
-	"short":   shortTime,
-	"dur":     shortDuration,
-	"elapsed": elapsed,
-	"args":    strings.Join,
-	"pct":     func(v float64) string { return strconv.FormatFloat(v, 'f', 2, 64) },
-	"num":     func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) },
-	"secs":    func(v float64) string { return strconv.FormatFloat(v, 'f', 2, 64) + " s" },
-}).ParseFS(dashboardFiles, "dashboard.html"))
+// maxRequestBody bounds the size of one JSON or spec POST body.
+const maxRequestBody = 4 << 20
 
 // Mux returns the HTTP routes the dashboard and the JSON API answer on.
 func (s *Server) Mux() *http.ServeMux {
 	mux := http.NewServeMux()
+	cop := http.NewCrossOriginProtection()
+	post := func(h http.HandlerFunc) http.Handler { return cop.Handler(h) }
 	mux.HandleFunc("GET /{$}", s.pageDashboard)
 	mux.HandleFunc("GET /job/{id}", s.pageJob)
 	mux.HandleFunc("GET /api/jobs", s.apiList)
-	mux.HandleFunc("POST /api/jobs", s.apiEnqueue)
-	mux.HandleFunc("POST /api/", s.apiCall)
+	mux.Handle("POST /api/jobs", post(s.apiEnqueue))
+	mux.Handle("POST /api/interrupt", post(s.apiInterrupt))
+	mux.Handle("POST /api/interrupt/{id}", post(s.apiInterruptID))
+	mux.Handle("POST /api/", post(s.apiCall))
 	mux.HandleFunc("GET /api/jobs/{id}", s.apiGet)
 	mux.HandleFunc("GET /api/jobs/{id}/logs", s.apiLogs)
 	mux.HandleFunc("GET /api/stats", s.apiStats)
@@ -107,7 +97,7 @@ func (s *Server) startUnix() error {
 		return err
 	}
 	srv := s.newHTTPServer()
-	s.addCloser(&unixServer{ln: ln, srv: srv, path: s.cfg.UnixSocket})
+	s.addCloser(&unixServer{ln: ln, srv: srv})
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			s.cfg.Logf("go-jobserver: unix: %v", err)
@@ -118,14 +108,22 @@ func (s *Server) startUnix() error {
 }
 
 // listenUnix binds a file socket, clearing a leftover one that no process
-// answers on. A socket another daemon holds is left alone and reported.
+// answers on. A socket another daemon holds, or a non-socket file, is left alone and reported.
 func listenUnix(path string) (net.Listener, error) {
 	ln, err := net.Listen("unix", path)
 	if err == nil {
+		_ = os.Chmod(path, 0o600)
 		return ln, nil
 	}
 	if !isAddrInUse(err) {
 		return nil, fmt.Errorf("go-jobserver: unix socket %s: %w", path, err)
+	}
+	info, lerr := os.Lstat(path)
+	if lerr != nil {
+		return nil, fmt.Errorf("go-jobserver: unix socket %s: %w", path, lerr)
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return nil, fmt.Errorf("go-jobserver: unix socket %s: path exists and is not a socket", path)
 	}
 	conn, derr := net.DialTimeout("unix", path, time.Second)
 	if derr == nil {
@@ -139,6 +137,7 @@ func listenUnix(path string) (net.Listener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("go-jobserver: unix socket %s: %w", path, err)
 	}
+	_ = os.Chmod(path, 0o600)
 	return ln, nil
 }
 
@@ -160,129 +159,18 @@ func (h *httpServer) Close() error {
 	return nil
 }
 
-// unixServer closes a file socket, its server and the socket file.
+// unixServer closes a file socket and its server. Closing the Unix listener unlinks the socket file.
 type unixServer struct {
-	ln   net.Listener
-	srv  *http.Server
-	path string
+	ln  net.Listener
+	srv *http.Server
 }
 
 func (u *unixServer) Close() error {
 	_ = u.srv.Close()
-	var err error
-	if cerr := u.ln.Close(); cerr != nil && !errors.Is(cerr, net.ErrClosed) {
-		err = cerr
+	if err := u.ln.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		return err
 	}
-	if rerr := os.Remove(u.path); rerr != nil && !errors.Is(rerr, os.ErrNotExist) && err == nil {
-		err = rerr
-	}
-	return err
-}
-
-// pageDashboard renders the job table.
-func (s *Server) pageDashboard(w http.ResponseWriter, r *http.Request) {
-	s.renderPage(w, s.pageData(r))
-}
-
-// pageJob renders one job with its output.
-func (s *Server) pageJob(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	j, err := s.Get(id)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
-		return
-	}
-	out, _ := s.Logs(id, 0, pageLogLimit)
-	data := s.pageData(r)
-	data.Job = j
-	data.Output = string(out)
-	data.Truncated = len(out) >= pageLogLimit
-	s.renderPage(w, data)
-}
-
-// renderPage fills the parts of data that read records, and renders the page, under the store's read lock. It writes
-// the bytes after the lock, so a slow client holds no lock.
-func (s *Server) renderPage(w http.ResponseWriter, data pageData) {
-	var buf bytes.Buffer
-	var err error
-	s.store.Read(func() {
-		if data.Job != nil {
-			data.Mechanisms = enabledMechanisms(data.Job.Policy)
-		}
-		err = pages.ExecuteTemplate(&buf, "dashboard.html", data)
-	})
-	if err != nil {
-		s.cfg.Logf("go-jobserver: ERROR: render the page: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if _, err := w.Write(buf.Bytes()); err != nil {
-		s.cfg.Logf("go-jobserver: write the page: %v", err)
-	}
-}
-
-// pageLogLimit bounds how much output a job page shows.
-const pageLogLimit = 256 << 10
-
-// pageData is what the dashboard template renders.
-type pageData struct {
-	Stats      Stats
-	Scheduler  SchedulerStatus
-	Jobs       []*Job
-	Job        *Job
-	Output     string
-	Truncated  bool
-	Graph      []GraphRow
-	Now        time.Time
-	Mechanisms string
-	// Waits lists what each waiting task waits on, and Summary is the line above the table.
-	Waits    map[string][]Wait
-	Summary  string
-	Monitors []MonitorView
-}
-
-// enabledMechanisms names the controls a job turns on.
-func enabledMechanisms(p JobPolicy) string {
-	var parts []string
-	for _, m := range p.Enabled() {
-		label := string(m)
-		switch m {
-		case MechPriority:
-			label = fmt.Sprintf("%s nice %d", m, p.Priority.Nice)
-		case MechAffinity:
-			cpus := joinInts(p.Affinity.CPUs)
-			if cpus == "" {
-				cpus = "last"
-			}
-			label = fmt.Sprintf("%s cpus %s", m, cpus)
-		}
-		parts = append(parts, label)
-	}
-	return strings.Join(parts, ", ")
-}
-
-// GraphRow is one job's place in the dependency order.
-type GraphRow struct {
-	Job      *Job
-	Depth    int
-	Children []string
-}
-
-// pageData assembles the dashboard's view of the world. It reads the dependencies of the jobs under the store lock.
-func (s *Server) pageData(*http.Request) pageData {
-	waits, runs := s.explain()
-	data := pageData{Stats: s.Stats(), Scheduler: s.SchedulerStatus(), Jobs: s.List(), Now: time.Now(),
-		Waits: waits, Summary: summarize(runs, waits), Monitors: s.MonitorViews()}
-	s.store.Read(func() {
-		children := Children(data.Jobs)
-		depths := depthsFrom(data.Jobs, children)
-		data.Graph = make([]GraphRow, 0, len(data.Jobs))
-		for _, j := range data.Jobs {
-			data.Graph = append(data.Graph, GraphRow{Job: j, Depth: depths[j.ID], Children: children[j.ID]})
-		}
-	})
-	return data
+	return nil
 }
 
 // apiList answers GET /api/jobs.
@@ -302,13 +190,29 @@ func (s *Server) apiGet(w http.ResponseWriter, r *http.Request) {
 
 // apiLogs answers GET /api/jobs/{id}/logs, honoring ?offset= and ?max=.
 func (s *Server) apiLogs(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
 	var offset int64
+	if raw := q.Get("offset"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 0 {
+			s.writeJSONStatus(w, http.StatusBadRequest, Failure(fmt.Errorf("%w: invalid offset %q", ErrBadState, raw)))
+			return
+		}
+		offset = n
+	}
 	var max int
-	fmt.Sscanf(r.URL.Query().Get("offset"), "%d", &offset)
-	fmt.Sscanf(r.URL.Query().Get("max"), "%d", &max)
+	if raw := q.Get("max"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			s.writeJSONStatus(w, http.StatusBadRequest, Failure(fmt.Errorf("%w: invalid max %q", ErrBadState, raw)))
+			return
+		}
+		max = n
+	}
 	out, err := s.Logs(r.PathValue("id"), offset, max)
 	if err != nil {
-		s.writeJSONStatus(w, http.StatusNotFound, Failure(err))
+		resp := Failure(err)
+		s.writeJSONStatus(w, statusFor(resp), resp)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -343,11 +247,24 @@ func (s *Server) apiSetLimits(w http.ResponseWriter, r *http.Request) {
 	s.writeJSONStatus(w, statusFor(resp), resp)
 }
 
+func readBody(w http.ResponseWriter, r *http.Request) ([]byte, int, error) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return nil, http.StatusRequestEntityTooLarge, err
+		}
+		return nil, http.StatusBadRequest, err
+	}
+	return body, 0, nil
+}
+
 // apiEnqueue answers POST /api/jobs with a job spec in the body.
 func (s *Server) apiEnqueue(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	body, status, err := readBody(w, r)
 	if err != nil {
-		s.writeJSONStatus(w, http.StatusBadRequest, Failure(err))
+		s.writeJSONStatus(w, status, Failure(err))
 		return
 	}
 	spec, err := decodeSpec(body)
@@ -355,55 +272,120 @@ func (s *Server) apiEnqueue(w http.ResponseWriter, r *http.Request) {
 		s.writeJSONStatus(w, http.StatusBadRequest, Failure(err))
 		return
 	}
-	resp := s.Handle(Request{Op: OpEnqueue, Spec: spec})
+	resp := s.HandleContext(r.Context(), Request{Op: OpEnqueue, Spec: spec})
 	s.writeJSONStatus(w, statusFor(resp), resp)
 }
 
-// apiCall answers POST /api/<op> with either a request envelope or a spec.
-func (s *Server) apiCall(w http.ResponseWriter, r *http.Request) {
-	op := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/"), "/")
-	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+// apiInterrupt answers POST /api/interrupt: an empty body interrupts all jobs; a JSON request names one job or op.
+func (s *Server) apiInterrupt(w http.ResponseWriter, r *http.Request) {
+	body, status, err := readBody(w, r)
 	if err != nil {
+		s.writeJSONStatus(w, status, Failure(err))
+		return
+	}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		resp := s.HandleContext(r.Context(), Request{Op: OpInterruptAll})
+		s.writeJSONStatus(w, statusFor(resp), resp)
+		return
+	}
+	var req Request
+	if err := json.Unmarshal(trimmed, &req); err != nil {
 		s.writeJSONStatus(w, http.StatusBadRequest, Failure(err))
 		return
 	}
-	req := Request{Op: op}
-	if len(body) > 0 {
-		if json.Valid(body) && strings.Contains(op, "/") {
-			s.writeJSONStatus(w, http.StatusNotFound, Failure(fmt.Errorf("go-jobserver: no route %s", r.URL.Path)))
-			return
+	if req.Op != "" && req.Op != OpInterrupt && req.Op != OpInterruptAll {
+		s.writeJSONStatus(w, http.StatusBadRequest, Failure(fmt.Errorf("%w: body op %q does not match route %q", ErrBadState, req.Op, OpInterrupt)))
+		return
+	}
+	if req.Op == "" {
+		if req.ID == "" {
+			req.Op = OpInterruptAll
+		} else {
+			req.Op = OpInterrupt
 		}
-		if err := json.Unmarshal(body, &req); err != nil {
+	}
+	resp := s.HandleContext(r.Context(), req)
+	s.writeJSONStatus(w, statusFor(resp), resp)
+}
+
+// apiInterruptID answers POST /api/interrupt/{id}.
+func (s *Server) apiInterruptID(w http.ResponseWriter, r *http.Request) {
+	resp := s.HandleContext(r.Context(), Request{Op: OpInterrupt, ID: r.PathValue("id")})
+	s.writeJSONStatus(w, statusFor(resp), resp)
+}
+
+// apiCall answers POST /api/<op> with either a request envelope or an empty body.
+func (s *Server) apiCall(w http.ResponseWriter, r *http.Request) {
+	op := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/"), "/")
+	if strings.Contains(op, "/") {
+		s.writeJSONStatus(w, http.StatusNotFound, Failure(fmt.Errorf("go-jobserver: no route %s", r.URL.Path)))
+		return
+	}
+	body, status, err := readBody(w, r)
+	if err != nil {
+		s.writeJSONStatus(w, status, Failure(err))
+		return
+	}
+	req := Request{Op: op}
+	if len(bytes.TrimSpace(body)) > 0 {
+		var bodyReq Request
+		if err := json.Unmarshal(body, &bodyReq); err != nil {
 			s.writeJSONStatus(w, http.StatusBadRequest, Failure(err))
 			return
 		}
+		if bodyReq.Op != "" && op != "" && bodyReq.Op != op {
+			s.writeJSONStatus(w, http.StatusBadRequest, Failure(fmt.Errorf("%w: body op %q does not match route %q", ErrBadState, bodyReq.Op, op)))
+			return
+		}
+		req = bodyReq
 	}
 	if req.Op == "" {
 		req.Op = op
 	}
-	resp := s.Handle(req)
+	resp := s.HandleContext(r.Context(), req)
 	s.writeJSONStatus(w, statusFor(resp), resp)
 }
 
-// decodeSpec accepts either a full Spec or a bare argv array.
+// decodeSpec accepts a Spec object, a bare argv array, or a command line.
 func decodeSpec(body []byte) (*Spec, error) {
-	if len(body) == 0 {
+	text := bytes.TrimSpace(body)
+	if len(text) == 0 {
 		return nil, fmt.Errorf("go-jobserver: empty job body")
 	}
-	var spec Spec
-	if err := json.Unmarshal(body, &spec); err == nil && len(spec.Command) > 0 {
+	if text[0] == '{' {
+		type plain Spec
+		var raw struct {
+			plain
+			Command json.RawMessage `json:"command"`
+		}
+		if err := json.Unmarshal(text, &raw); err != nil {
+			return nil, err
+		}
+		argv, err := decodeCommand(raw.Command)
+		if err != nil {
+			return nil, err
+		}
+		spec := Spec(raw.plain)
+		spec.Command = argv
+		if len(spec.Command) == 0 {
+			return nil, fmt.Errorf("go-jobserver: body carries no command")
+		}
 		return &spec, nil
 	}
-	var argv []string
-	if err := json.Unmarshal(body, &argv); err == nil && len(argv) > 0 {
+	if text[0] == '[' {
+		var argv []string
+		if err := json.Unmarshal(text, &argv); err != nil {
+			return nil, err
+		}
+		if len(argv) == 0 {
+			return nil, fmt.Errorf("go-jobserver: body carries no command")
+		}
 		return &Spec{Command: argv}, nil
 	}
-	// A text body is a command line.
-	text := strings.TrimSpace(string(body))
-	if text != "" {
-		if argv := splitCommand(text); len(argv) > 0 {
-			return &Spec{Command: argv}, nil
-		}
+	// A plain text body is a command line.
+	if argv := splitCommand(string(text)); len(argv) > 0 {
+		return &Spec{Command: argv}, nil
 	}
 	return nil, fmt.Errorf("go-jobserver: body carries no command")
 }
@@ -414,11 +396,11 @@ func statusFor(resp Response) int {
 		return http.StatusOK
 	}
 	switch resp.Code {
-	case CodeNotFound:
+	case CodeNotFound, CodeNoStep:
 		return http.StatusNotFound
 	case CodeBadRequest:
 		return http.StatusBadRequest
-	case CodeNotConsumer, CodeNotRunning, CodeStopped:
+	case CodeNotConsumer, CodeNotRunning, CodeStopped, CodeAllOpen:
 		return http.StatusConflict
 	}
 	return http.StatusInternalServerError
@@ -451,29 +433,4 @@ func (s *Server) encode(resp Response) ([]byte, error) {
 	var err error
 	s.store.Read(func() { err = enc.Encode(resp) })
 	return buf.Bytes(), err
-}
-
-func shortTime(t time.Time) string {
-	if t.IsZero() {
-		return "-"
-	}
-	return t.Format("15:04:05")
-}
-
-func shortDuration(d time.Duration) string {
-	if d <= 0 {
-		return "-"
-	}
-	return d.Round(time.Millisecond).String()
-}
-
-// elapsed is how long a job ran, for the pages.
-func elapsed(j *Job) string {
-	if j.Started.IsZero() {
-		return "-"
-	}
-	if j.Finished.IsZero() {
-		return shortDuration(time.Since(j.Started)) + " (running)"
-	}
-	return shortDuration(j.Finished.Sub(j.Started))
 }

@@ -4,7 +4,13 @@
 
 package jobserver
 
-import "syscall"
+import (
+	"errors"
+	"io"
+	"os/exec"
+	"syscall"
+	"time"
+)
 
 // The which and value arguments the priority call takes.
 const (
@@ -58,4 +64,56 @@ func thaw(pid int) (Outcome, string) {
 		return refused(err)
 	}
 	return OutcomeReverted, "SIGCONT"
+}
+
+// stopTest asks what a host's stop signal does to a process, and releases it
+// to find out. Releasing is what tells the hosts apart. The child reads its
+// input from that pipe, so a process that was suspended leaves as soon as the
+// pipe closes.
+func stopTest(pid int, stdin io.Closer, done <-chan struct{}, waitErr func() error) (bool, string) {
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		return false, "the stop signal was refused: " + err.Error()
+	}
+	time.Sleep(suspendProbeSettle)
+	stopped := syscall.Kill(pid, 0) == nil
+	_ = syscall.Kill(pid, syscall.SIGCONT)
+	_ = stdin.Close()
+	select {
+	case <-done:
+		err := waitErr()
+		if endedBySignal(err) {
+			return false, "the stop signal ended the process"
+		}
+		if err != nil || !stopped {
+			return false, "the probe process left on its own: " + describeExit(err)
+		}
+		return true, "the stop signal suspended the process"
+	case <-time.After(suspendProbeRelease):
+	}
+	return false, "the probe process never came back from the stop"
+}
+
+// aliveFor waits for a process to exist, and reports whether it did.
+func aliveFor(pid int, wait time.Duration) bool {
+	deadline := time.Now().Add(wait)
+	for {
+		if syscall.Kill(pid, 0) == nil {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// endedBySignal reports whether a process died by a signal rather than leaving
+// on its own.
+func endedBySignal(err error) bool {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return false
+	}
+	status, ok := exit.Sys().(syscall.WaitStatus)
+	return ok && status.Signaled()
 }

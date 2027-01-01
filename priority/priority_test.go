@@ -109,3 +109,25 @@ func TestFromValues(t *testing.T) {
 	_, err = keys.FromValues(map[string]int{"nope": 1})
 	require.ErrorIs(t, err, ErrUnknownKey)
 }
+
+func TestCompareHandlesExtremeIntegersWithoutOverflow(t *testing.T) {
+	k := &MultiPriorityKey{Name: "p"}
+	keys, err := NewKeys(k)
+	require.NoError(t, err)
+	low, high := keys.New(), keys.New()
+	low.Set(k, -1<<62)
+	high.Set(k, 1<<62)
+	assert.Equal(t, -1, keys.Compare(low, high))
+	assert.Equal(t, 1, keys.Compare(high, low))
+
+	_, err = NewKeys(nil)
+	require.ErrorIs(t, err, ErrBadKey)
+
+	type spaced struct {
+		K MultiPriorityKey `priority:"k, default=5"`
+	}
+	var s spaced
+	sk, err := FromFields(&s)
+	require.NoError(t, err)
+	assert.Equal(t, 5, sk.New().Get(&s.K))
+}

@@ -3,8 +3,11 @@
 package jobserver
 
 import (
+	"context"
 	"errors"
 	"fmt"
+
+	"github.com/wow-look-at-my/go-jobserver/priority"
 )
 
 // The wire API is one request shape and one response shape, carried by every
@@ -31,6 +34,7 @@ const (
 	OpGraph        = "graph"
 	OpScheduler    = "scheduler"
 	OpLimits       = "limits"
+	OpOccupancy    = "occupancy"
 	// OpWatch adds a monitor task, or answers with the unfinished one that watches the same condition.
 	OpWatch = "watch"
 )
@@ -86,6 +90,7 @@ type Response struct {
 	Kinds     []*MonitorKind    `json:"kinds,omitempty"`
 	Graph     *JobGraph         `json:"graph,omitempty"`
 	Scheduler *SchedulerStatus  `json:"scheduler,omitempty"`
+	Occupancy []OccupancyBucket `json:"occupancy,omitempty"`
 	// TaskResponse carries the answers of the inbox ops.
 	TaskResponse
 }
@@ -114,7 +119,10 @@ func codeFor(err error) ErrorCode {
 		return CodeAllOpen
 	case errors.Is(err, ErrDuplicate), errors.Is(err, ErrCycle), errors.Is(err, ErrMissingDep),
 		errors.Is(err, ErrBadState), errors.Is(err, ErrNoCommand), errors.Is(err, ErrBadInbox), errors.Is(err, ErrInboxExists),
-		errors.Is(err, ErrUnknownMonitorKind), errors.Is(err, ErrBadMonitorArgs), errors.Is(err, ErrInvalidLimit):
+		errors.Is(err, ErrUnknownMonitorKind), errors.Is(err, ErrBadMonitorArgs),
+		errors.Is(err, ErrUnknownPriorityKey), errors.Is(err, ErrBadPriorityValue),
+		errors.Is(err, priority.ErrUnknownKey), errors.Is(err, priority.ErrBadKey),
+		errors.Is(err, ErrInvalidLimit):
 		return CodeBadRequest
 	default:
 		return CodeInternal
@@ -123,13 +131,18 @@ func codeFor(err error) ErrorCode {
 
 // Handle runs one API call against the server.
 func (s *Server) Handle(req Request) Response {
+	return s.HandleContext(context.Background(), req)
+}
+
+// HandleContext runs one API call against the server, cancelling blocking waits when ctx ends.
+func (s *Server) HandleContext(ctx context.Context, req Request) Response {
 	if resp, ok := s.handleView(req); ok {
 		return resp
 	}
 	switch req.Op {
 	case OpEnqueue:
 		if req.Spec == nil {
-			return Failure(fmt.Errorf("jobserver: enqueue needs a spec"))
+			return Failure(fmt.Errorf("%w: enqueue needs a spec", ErrBadState))
 		}
 		j, existing, err := s.Enqueue(*req.Spec)
 		if err != nil {
@@ -201,7 +214,7 @@ func (s *Server) Handle(req Request) Response {
 
 	case OpPolicy:
 		if req.Policy == nil {
-			return Failure(fmt.Errorf("jobserver: policy needs a policy"))
+			return Failure(fmt.Errorf("%w: policy needs a policy", ErrBadState))
 		}
 		j, err := s.SetPolicy(req.ID, *req.Policy)
 		if err != nil {
@@ -225,9 +238,9 @@ func (s *Server) Handle(req Request) Response {
 		return Response{OK: true, Scheduler: &st}
 
 	default:
-		if resp, ok := s.handleInbox(req); ok {
+		if resp, ok := s.handleInbox(ctx, req); ok {
 			return resp
 		}
-		return Failure(fmt.Errorf("jobserver: unknown op %q", req.Op))
+		return Failure(fmt.Errorf("%w: unknown op %q", ErrBadState, req.Op))
 	}
 }

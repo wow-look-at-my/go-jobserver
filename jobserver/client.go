@@ -42,6 +42,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	if cfg.UnixSocket == "" {
 		cfg.UnixSocket = filepath.Join(cfg.Dir, "go-jobserver.sock")
 	}
+	var sockErr error
 	if _, err := os.Stat(cfg.UnixSocket); err == nil {
 		c := &Client{base: "http://go-jobserver"}
 		c.http = &http.Client{
@@ -52,10 +53,12 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 				},
 			},
 		}
-		if err := c.Ping(ctx); err != nil {
-			return nil, err
+		if err := c.Ping(ctx); err == nil {
+			return c, nil
+		} else {
+			sockErr = err
+			_ = c.Close()
 		}
-		return c, nil
 	}
 	name := cfg.IPCName
 	if name == "" {
@@ -65,6 +68,9 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	defer cancel()
 	c, err := ipc.Connect(connectCtx, name)
 	if err != nil {
+		if sockErr != nil {
+			return nil, fmt.Errorf("%w for %s: socket: %v; ipc: %v", ErrNoDaemon, cfg.Dir, sockErr, err)
+		}
 		return nil, fmt.Errorf("%w for %s: %v", ErrNoDaemon, cfg.Dir, err)
 	}
 	return &Client{ipc: c, ipcName: name}, nil

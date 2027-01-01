@@ -44,6 +44,16 @@ func printStats(st *jobserver.Stats) {
 	for _, c := range st.Controls {
 		fmt.Printf("control  %s %s pid %d %s %s\n", c.Job, c.Mechanism, c.PID, c.Outcome, c.Detail)
 	}
+	for _, sc := range st.Schedules {
+		line := fmt.Sprintf("schedule %s every %s added %d skipped %d", sc.Name, sc.Every, sc.Added, sc.Skipped)
+		if sc.LastTask != "" {
+			line += " last " + sc.LastTask
+		}
+		if sc.LastError != "" {
+			line += " error " + sc.LastError
+		}
+		fmt.Println(line)
+	}
 	states := make([]string, 0, len(st.ByState))
 	for state := range st.ByState {
 		states = append(states, state)

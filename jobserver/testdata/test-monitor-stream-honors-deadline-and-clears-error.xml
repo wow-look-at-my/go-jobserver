@@ -1,0 +1,6 @@
+<monitors>
+	<monitor name="slow">
+		<stream><argv>sh</argv><argv>-c</argv><argv>echo nope; sleep 30</argv></stream>
+		<until>{{ eq .line "ready" }}</until>
+	</monitor>
+</monitors>

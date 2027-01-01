@@ -2,6 +2,7 @@
 package priority
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"iter"
@@ -61,6 +62,9 @@ type Keys struct {
 func NewKeys(keys ...*MultiPriorityKey) (*Keys, error) {
 	k := &Keys{byName: map[string]*MultiPriorityKey{}}
 	for i, key := range keys {
+		if key == nil {
+			return nil, fmt.Errorf("%w: key is nil", ErrBadKey)
+		}
 		if !keyName.MatchString(key.Name) {
 			return nil, fmt.Errorf("%w: name %q is not lowercase words", ErrBadKey, key.Name)
 		}
@@ -111,6 +115,7 @@ func parseTag(tag string) (string, int, error) {
 	name, rest, _ := strings.Cut(tag, ",")
 	def := 0
 	for opt := range strings.SplitSeq(rest, ",") {
+		opt = strings.TrimSpace(opt)
 		if opt == "" {
 			continue
 		}
@@ -139,11 +144,8 @@ func (k *Keys) New() MultiPriority { return MultiPriority{} }
 // Compare orders priorities: lower first, and the first value that differs decides.
 func (k *Keys) Compare(a, b MultiPriority) int {
 	for _, key := range k.list {
-		if c := a.Get(key) - b.Get(key); c != 0 {
-			if c < 0 {
-				return -1
-			}
-			return 1
+		if c := cmp.Compare(a.Get(key), b.Get(key)); c != 0 {
+			return c
 		}
 	}
 	return 0
